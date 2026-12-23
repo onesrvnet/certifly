@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowLeftIcon, GlobeIcon, MonitorSmartphoneIcon, ServerIcon, ShieldCheckIcon } from '@lucide/vue'
+import { ArrowLeftIcon, GlobeIcon, RefreshCwIcon, RouterIcon, MonitorSmartphoneIcon, ServerIcon, ShieldCheckIcon } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 
 import type { CertificateAuthority, TemplatePreset, TemplatePresetId, Tag } from '~/types/api'
@@ -19,7 +19,7 @@ useHead({ title: () => t('templates.new.title') })
 // Keep focused fields clear of the sticky page header and save bar.
 useHead({ htmlAttrs: { style: 'scroll-padding: 5rem 0 5.5rem' } })
 
-const ICONS: Record<TemplatePresetId, unknown> = { webserver_tls: GlobeIcon, mtls_server: ServerIcon, mtls_client: MonitorSmartphoneIcon, server_client: ShieldCheckIcon }
+const ICONS: Record<TemplatePresetId, unknown> = { webserver_tls: GlobeIcon, webserver_acme: RefreshCwIcon, mtls_server: ServerIcon, mtls_client: MonitorSmartphoneIcon, server_client: ShieldCheckIcon, device_est: RouterIcon }
 
 const [{ data: presets }, { data: cas }, { data: tags }] = await Promise.all([
   useAsyncData('template-presets', async () => (await rpc('template_presets.list')).data, { default: () => [] as TemplatePreset[] }),

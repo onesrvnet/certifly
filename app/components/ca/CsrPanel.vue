@@ -43,7 +43,7 @@ const snippet = computed(() => {
     '[v3_ca]',
     `basicConstraints = critical, CA:TRUE${path === null ? '' : `, pathlen:${path}`}`,
     'keyUsage = critical, keyCertSign, cRLSign, digitalSignature',
-    `nameConstraints = critical, ${entries.join(', ')}`,
+    ...(entries.length ? [`nameConstraints = critical, ${entries.join(', ')}`] : []),
     'subjectKeyIdentifier = hash',
     'authorityKeyIdentifier = keyid',
     "# Add your root's own crlDistributionPoints and authorityInfoAccess here.",

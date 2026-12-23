@@ -1,10 +1,12 @@
-import type { Permissions, Session, User } from '~/types/api'
+import type { Permissions, Session, SetupState, User } from '~/types/api'
 
 export const useAuthStore = defineStore('auth', () => {
   const rpc = useRpc()
 
   const user = ref<User | null>(null)
   const session = ref<Session | null>(null)
+  /** What the first admin still has to do to finish setup; null for everyone else. */
+  const setup = ref<SetupState>(null)
   /** What the current user may do, per object id, as the API last reported it. */
   const permissions = ref<Record<string, Permissions>>({})
   const loaded = ref(false)
@@ -34,6 +36,7 @@ export const useAuthStore = defineStore('auth', () => {
   function reset() {
     user.value = null
     session.value = null
+    setup.value = null
     permissions.value = {}
   }
 
@@ -43,6 +46,7 @@ export const useAuthStore = defineStore('auth', () => {
       const res = await rpc('sessions.get')
       user.value = res.data.user
       session.value = res.data.session
+      setup.value = res.data.setup
       remember(res.data)
     } catch (error) {
       if (error instanceof RpcError && error.status === 401) reset()
@@ -57,5 +61,5 @@ export const useAuthStore = defineStore('auth', () => {
     reset()
   }
 
-  return { user, session, permissions, loaded, can, remember, load, logout }
+  return { user, session, setup, permissions, loaded, can, remember, load, logout }
 })

@@ -338,6 +338,8 @@ describe('tags', async () => {
         mtls_server: ['server_auth'],
         mtls_client: ['client_auth'],
         server_client: ['server_auth', 'client_auth'],
+        webserver_acme: ['server_auth'],
+        device_est: ['client_auth'],
       })
       expect(presets.every((p) => !('kind' in p))).toBe(true)
       const empty = await w.admin.rpc('templates.create', { preset: 'mtls_client', name: 'Empty', slug: 'empty', ca_id: w.issuing.id, allowed_dns: ['example.test'], extended_key_usages: [] })

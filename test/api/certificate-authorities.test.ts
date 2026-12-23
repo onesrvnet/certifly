@@ -171,14 +171,16 @@ describe('certificate authorities', async () => {
   })
 
   describe('validation', () => {
-    it('requires name constraints below a root, inside the parent’s, and pathLen and validity that fit', async () => {
+    it('lets a CA go without name constraints unless its parent has some, and wants pathLen and validity that fit', async () => {
       const admin = await setupAdmin()
       const root = await create(admin, { ...rootBody(), path_length: 1 })
       const l2 = await create(admin, internalBody(root.id, 'l2', { path_length: 0 }))
       const code = async (body: object) => (await admin.rpc('certificate_authorities.create', body)).body.error?.code
 
-      expect(await code(internalBody(root.id, 'x1', { name_constraints: null }))).toBe('name_constraints_required')
-      expect(await code({ ...externalBody('x2'), name_constraints: { permitted: none, excluded: { ...none, dns: ['bad.test'] } } })).toBe('name_constraints_required')
+      const open = await create(admin, internalBody(root.id, 'x1', { name_constraints: null }))
+      expect(open).toMatchObject({ status: 'active', name_constraints: null, active_certificate: { name_constraints: null } })
+      expect((await admin.rpc('certificate_authorities.renew', { id: open.id, validity_days: 300 })).status).toBe(200)
+      expect((await create(admin, { ...externalBody('x2'), name_constraints: null })).pending_csr.pem).toContain('BEGIN CERTIFICATE REQUEST')
       expect(await code(internalBody(l2.id, 'x3'))).toBe('path_length_exceeded')
       expect(await code(internalBody(root.id, 'x4', { path_length: 1 }))).toBe('path_length_exceeded')
       expect(await code(internalBody(root.id, 'x5', { validity_days: 5000 }))).toBe('validity_not_nested')
@@ -188,6 +190,7 @@ describe('certificate authorities', async () => {
 
       const constrained = await create(admin, { ...rootBody('constrained'), name_constraints: { permitted: { ...none, dns: ['corp.test'] }, excluded: none } })
       expect(await code(internalBody(constrained.id, 'x6', { name_constraints: { permitted: { ...none, dns: ['other.test'] }, excluded: none } }))).toBe('name_constraints_not_subset')
+      expect(await code(internalBody(constrained.id, 'x8', { name_constraints: null }))).toBe('name_constraints_not_subset')
       expect((await admin.rpc('certificate_authorities.create', internalBody(constrained.id, 'x7', { name_constraints: { permitted: { ...none, dns: ['a.corp.test'] }, excluded: none } }))).status).toBe(200)
     })
   })
@@ -265,6 +268,10 @@ describe('certificate authorities', async () => {
 
       const withoutConstraints = await admin.rpc('certificate_authorities.import', { id: ext.id, certificate: sign(ext.pending_csr.pem, 'nonc', false), chain: rootPem })
       expect(withoutConstraints.body.error).toMatchObject({ code: 'name_constraints_missing' })
+      // Without constraints in the CSR, a certificate without them is what was asked for.
+      const open = await create(admin, { ...externalBody('ext-open'), name_constraints: null })
+      const openImport = await admin.rpc('certificate_authorities.import', { id: open.id, certificate: sign(open.pending_csr.pem, 'ext-open', false), chain: rootPem })
+      expect(openImport.body.data).toMatchObject({ status: 'active', name_constraints: null })
       const good = sign(ext.pending_csr.pem, 'ext-l2')
       const noChain = await admin.rpc('certificate_authorities.import', { id: ext.id, certificate: good, chain: '' })
       expect(noChain.body.error).toMatchObject({ code: 'chain_incomplete' })

@@ -58,7 +58,7 @@ describe('templates', async () => {
       for (const client of [w.admin, w.operator, w.viewer]) {
         expect((await client.rpc('templates.list')).body.data.map((t: { slug: string }) => t.slug)).toEqual(['web'])
         expect((await client.rpc('templates.get', { id: w.template.id })).status).toBe(200)
-        expect((await client.rpc('template_presets.list')).body.data.map((p: { id: string }) => p.id)).toEqual(['webserver_tls', 'mtls_server', 'mtls_client', 'server_client'])
+        expect((await client.rpc('template_presets.list')).body.data.map((p: { id: string }) => p.id)).toEqual(['webserver_tls', 'webserver_acme', 'mtls_server', 'mtls_client', 'server_client', 'device_est'])
       }
       const viaKey = await new Client().rpcWithKey(w.key, 'templates.get', { id: w.template.id })
       expect(viaKey.status).toBe(200)

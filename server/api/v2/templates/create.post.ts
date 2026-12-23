@@ -1,12 +1,12 @@
 import { z } from 'zod'
 import { presentTemplate } from '@certifly/core/presenters'
-import { createTemplate, getTemplate } from '@certifly/core/templates'
+import { createTemplate, getTemplate, TEMPLATE_PRESET_IDS } from '@certifly/core/templates'
 
 /**
  * Create a template
  *
- * Binds a set of issuance rules to an active CA. `preset` (`webserver_tls`, `mtls_server`,
- * `mtls_client`, `server_client`) fills every setting the body leaves out; without it, every
+ * Binds a set of issuance rules to an active CA. `preset` (`webserver_tls`, `webserver_acme`,
+ * `mtls_server`, `mtls_client`, `server_client`, `device_est`) fills every setting the body leaves out; without it, every
  * setting is required. `allowed_dns` takes domain patterns (`api.example.com`, `*.example.com`
  * for one label, `**.example.com` for any depth) and `allowed_ips` CIDRs; both must lie inside
  * the CA's name constraints (`template_outside_name_constraints`, with each problem in
@@ -20,7 +20,7 @@ export default defineRpc(
     slug: z.string().min(1).max(64),
     description: z.string().max(1000).optional(),
     ca_id: z.uuid(),
-    preset: z.enum(['webserver_tls', 'mtls_server', 'mtls_client', 'server_client']).optional(),
+    preset: z.enum(TEMPLATE_PRESET_IDS).optional(),
     ...templateSettingsSchema,
     tag_ids: tagIdsSchema.optional(),
   }),

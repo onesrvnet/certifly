@@ -2,7 +2,7 @@
 import { BellOffIcon, CircleCheckIcon, ClockIcon, FileBadgeIcon, FilePlusIcon, FileWarningIcon, LandmarkIcon } from '@lucide/vue'
 
 import type { CaHealthTreeNode } from '~/components/dashboard/CaHealthNode.vue'
-import type { Dashboard } from '~/types/api'
+import type { Checklist, Dashboard } from '~/types/api'
 
 /**
  * What needs attention first, then the numbers, what expires in the coming weeks, each CA's
@@ -24,6 +24,13 @@ const { data } = await useAsyncData(
     return (await rpc('dashboard.get')).data
   },
   { default: () => null as Dashboard | null },
+)
+
+// What is left to set up, for admins of a new instance.
+const { data: checklist } = await useAsyncData(
+  'setup-checklist',
+  async () => (auth.can('instance', 'update_settings') ? (await rpc('setup_checklist.get')).data : null),
+  { default: () => null as Checklist | null },
 )
 
 const empty = computed(() => !!data.value && data.value.cas.length === 0 && data.value.stats.active === 0)
@@ -89,13 +96,15 @@ const actorLabel = (event: Activity) => event.actor_name ?? (event.actor_type ==
       </Button>
     </div>
 
-    <div v-if="!data || empty" class="flex flex-col items-center gap-3 rounded-lg border border-dashed px-6 py-16 text-center">
+    <DashboardChecklist v-if="checklist?.visible" :checklist="checklist" @change="(changed) => (checklist = changed)" />
+
+    <div v-if="(!data || empty) && !checklist?.visible" class="flex flex-col items-center gap-3 rounded-lg border border-dashed px-6 py-16 text-center">
       <span class="flex size-12 items-center justify-center rounded-full bg-brand-soft text-primary"><FileBadgeIcon class="size-6" /></span>
       <h3 class="text-lg font-medium">{{ t('dashboard.emptyTitle') }}</h3>
       <p class="max-w-md text-sm text-muted-foreground">{{ t('dashboard.emptyText') }}</p>
     </div>
 
-    <template v-else>
+    <template v-if="data && !empty">
       <Card>
         <CardHeader>
           <CardTitle>{{ t('dashboard.attention.title') }}</CardTitle>

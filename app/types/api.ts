@@ -27,7 +27,9 @@ export type AuditActorType = 'user' | 'api_key' | 'acme' | 'est' | 'system' | 'c
 /** What a template's EKUs amount to, for a short label: from the server, never sent back. */
 export type TemplateUsageHint = 'server' | 'client' | 'server_client' | 'other'
 export type TemplateStatus = 'active' | 'archived'
-export type TemplatePresetId = 'webserver_tls' | 'mtls_server' | 'mtls_client' | 'server_client'
+export type TemplatePresetId = 'webserver_tls' | 'webserver_acme' | 'mtls_server' | 'mtls_client' | 'server_client' | 'device_est'
+/** The templates the CA quick start can create. */
+export type QuickStartTemplate = Exclude<TemplatePresetId, 'server_client'>
 export type SanType = 'dns' | 'ip' | 'email' | 'uri'
 export type SubjectField = 'CN' | 'O' | 'OU' | 'C' | 'ST' | 'L' | 'E'
 export type LeafKeyUsage = 'digital_signature' | 'non_repudiation' | 'key_encipherment' | 'data_encipherment' | 'key_agreement'
@@ -105,6 +107,21 @@ export interface SshHostGroupSettings {
   record_sessions?: boolean
 }
 
+export type SmtpSecurity = 'starttls' | 'tls' | 'none'
+/** A mail server as an admin enters it; without a password, the stored one is kept. */
+export interface SmtpInput {
+  host: string
+  port: number
+  security: SmtpSecurity
+  username?: string | null
+  password?: string
+  from_name: string
+  from_address: string
+}
+
+export type ChecklistItem = 'ca' | 'certificate' | 'invite' | 'alerts' | 'sign_on' | 'ssh_gateway' | 'ssh_host'
+export type SetupStep = 'passkey' | 'master_key' | 'email'
+
 export interface RpcInput {
   'auth_config.get': Record<string, never>
   'sign_in_codes.create': { email: string; setup_token?: string }
@@ -118,6 +135,9 @@ export interface RpcInput {
   'passkeys.update': { id: string; name: string }
   'passkeys.delete': { id: string }
   'sessions.get': Record<string, never>
+  'setup_checklist.get': Record<string, never>
+  'setup_checklist.update': { visible?: boolean; skip?: ChecklistItem; unskip?: ChecklistItem }
+  'setup_steps.update': { step: SetupStep; skip?: boolean }
   'sessions.list': Record<string, never>
   'sessions.delete': { id?: string }
   'reauthentications.create': { method: 'email' | 'passkey' }
@@ -134,9 +154,17 @@ export interface RpcInput {
   'api_keys.create': { name: string; expires_at?: string | null }
   'api_keys.delete': { id: string }
   'settings.list': Record<string, never>
+  'mail_settings.get': Record<string, never>
+  'mail_settings.update': SmtpInput
+  'mail_settings.delete': Record<string, never>
+  'sign_on_settings.get': Record<string, never>
+  'sign_on_settings.update': SignOnInput
+  'sign_on_settings.delete': Record<string, never>
+  'mail_tests.create': { smtp?: SmtpInput }
   'settings.update': { key: 'instance.name'; value: string } | { key: 'ssh.recording_retention_days'; value: number }
   'certificate_authorities.list': { cursor?: string; limit?: number }
   'certificate_authorities.get': { id: string }
+  'ca_quick_starts.create': { organization: string; domains: string[]; templates: QuickStartTemplate[] }
   'certificate_authorities.create':
     | (CaCreateCommon & { signing: 'self_signed'; validity_days: number })
     | (CaCreateCommon & { signing: 'internal'; parent_ca_id: string; validity_days: number })
@@ -289,6 +317,9 @@ export type RpcOutput<N extends RpcName> = Endpoint<N> extends { post: infer R }
 export type Permissions = Record<string, boolean>
 
 export type User = RpcOutput<'sessions.get'>['data']['user']
+/** What the first admin still has to do to finish setup. */
+export type SetupState = RpcOutput<'sessions.get'>['data']['setup']
+export type Checklist = RpcOutput<'setup_checklist.get'>['data']
 export type Session = NonNullable<RpcOutput<'sessions.get'>['data']['session']>
 /** A person as admins see them. `users.list` also answers operators with the short `Person` card. */
 export type Member = RpcOutput<'users.get'>['data']
@@ -311,6 +342,20 @@ export type Dashboard = RpcOutput<'dashboard.get'>['data']
 export type ImportResult = RpcOutput<'certificates.import'>['data']
 export type TrustBundle = RpcOutput<'trust_bundles.list'>['data'][number]
 export type TrustBundleDetail = RpcOutput<'trust_bundles.get'>['data']
+export type SignOnJoin = 'invited' | 'everyone'
+export interface SignOnInput {
+  issuer: string
+  client_id: string
+  client_secret?: string
+  display_name: string
+  scopes: string
+  groups_claim: string | null
+  trust_email: boolean
+  join: SignOnJoin
+  domains: string[]
+}
+export type SignOnSettings = RpcOutput<'sign_on_settings.get'>['data']
+export type MailSettings = RpcOutput<'mail_settings.get'>['data']
 export type AlertChannel = RpcOutput<'alert_channels.list'>['data'][number]
 export type AlertRule = RpcOutput<'alert_rules.list'>['data'][number]
 export type AlertDelivery = RpcOutput<'alert_deliveries.list'>['data'][number]

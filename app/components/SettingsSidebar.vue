@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ChevronLeftIcon, KeyRoundIcon, ShieldIcon, SlidersHorizontalIcon, TagIcon, UserIcon, UsersIcon, UsersRoundIcon } from '@lucide/vue'
+import { ChevronLeftIcon, KeyRoundIcon, LogInIcon, MailIcon, ShieldIcon, SlidersHorizontalIcon, TagIcon, UserIcon, UsersIcon, UsersRoundIcon } from '@lucide/vue'
 import type { Component } from 'vue'
 
 import { useSidebar } from '~/components/ui/sidebar'
@@ -27,6 +27,8 @@ const sections = computed<{ label: string; items: { to: string; label: string; i
             ...(auth.can('instance', 'read_groups') ? [{ to: '/settings/groups', label: t('groups.title'), icon: UsersRoundIcon }] : []),
             ...(auth.can('instance', 'manage_tags') ? [{ to: '/settings/tags', label: t('tags.title'), icon: TagIcon }] : []),
             ...(auth.can('instance', 'read_settings') ? [{ to: '/settings/general', label: t('settings.general.title'), icon: SlidersHorizontalIcon }] : []),
+            ...(auth.can('instance', 'read_settings') ? [{ to: '/settings/email', label: t('settings.email.title'), icon: MailIcon }] : []),
+            ...(auth.can('instance', 'read_settings') ? [{ to: '/settings/sign-on', label: t('settings.signOn.title'), icon: LogInIcon }] : []),
           ],
         },
       ]

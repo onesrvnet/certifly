@@ -117,17 +117,14 @@ function checkSubject(subject: DnAttribute[]): string {
 }
 
 /** Normalised constraints, or null when there are none. Subordinate CAs must permit something. */
-function checkNameConstraints(input: NameConstraintsInput | null | undefined, required: boolean): StoredNameConstraints | null {
+/** Null when there are none: the CA may sign any name, and only its templates limit it. */
+function checkNameConstraints(input: NameConstraintsInput | null | undefined): StoredNameConstraints | null {
   let normalized: StoredNameConstraints
   try {
     normalized = normalizeNameConstraints(input)
   } catch (error) {
     if (error instanceof PkiError) throw new ValidationError(error.message, error.code)
     throw error
-  }
-  const permits = normalized.permitted.dns.length + normalized.permitted.ip.length + normalized.permitted.email.length > 0
-  if (required && !permits) {
-    throw new ValidationError('An intermediate CA needs name constraints with at least one permitted DNS suffix, IP range or email domain', 'name_constraints_required')
   }
   return isEmptyNameConstraints(normalized) ? null : normalized
 }
@@ -236,7 +233,7 @@ async function installCertificate(
 
 /**
  * Create a certificate authority. A root is self-signed in one step; an internal CA is signed by
- * an active parent in certifly, with name constraints inside the parent's and the parent's CRL
+ * an active parent in certifly, with name constraints (if any) inside the parent's and the parent's CRL
  * and certificate URLs as CDP and AIA; an externally signed CA gets a key and a CSR and waits in
  * `pending_certificate` until its certificate is imported. Active CAs publish a first, empty CRL
  * right away. Admins only, from a recently re-authenticated session.
@@ -249,7 +246,7 @@ export async function createCertificateAuthority(ctx: Context, actor: Actor, inp
   if (!name || name.length > 100) throw new ValidationError('The name must be 1 to 100 characters')
   if (!CA_SLUG_PATTERN.test(input.slug)) throw new ValidationError('The slug must be lowercase letters, digits and hyphens (at most 64)', 'invalid_slug')
   const subject_dn = checkSubject(input.subject)
-  const name_constraints = checkNameConstraints(input.name_constraints, input.signing !== 'self_signed')
+  const name_constraints = checkNameConstraints(input.name_constraints)
   const algorithm = input.key_algorithm ?? DEFAULT_KEY_ALGORITHM
   // Ed25519 keys are for SSH authorities; X.509 certificates are signed with ECDSA or RSA.
   if (algorithm === 'ed25519') throw new ValidationError('Ed25519 keys are not supported for X.509 certificate authorities', 'unsupported_key')
@@ -276,7 +273,7 @@ export async function createCertificateAuthority(ctx: Context, actor: Actor, inp
 
   if (input.signing === 'external') {
     const csr = await pki(() =>
-      buildCaCsr({ signer: key.signer, public_key_spki: key.generated.public_key_spki, subject: subject_dn, path_length: input.path_length, name_constraints: name_constraints! }),
+      buildCaCsr({ signer: key.signer, public_key_spki: key.generated.public_key_spki, subject: subject_dn, path_length: input.path_length, name_constraints }),
     )
     return createRow(ctx, actor, { ...base, parent_ca_id: null, status: 'pending_certificate' }, key, async (tx) => {
       const [row] = await tx
@@ -312,7 +309,7 @@ export async function createCertificateAuthority(ctx: Context, actor: Actor, inp
       subject: subject_dn,
       not_after,
       path_length: input.path_length,
-      name_constraints: name_constraints!,
+      name_constraints,
       crl_urls: [urls.crl],
       ca_issuer_urls: [urls.certificate],
     }),
@@ -361,7 +358,7 @@ export interface ImportCaInput {
 /**
  * Install a certificate signed outside certifly for an externally signed CA. It must be for one
  * of the CA's keys (the active one, or one with a pending CSR), keep the subject and requested
- * pathLen, carry critical name constraints, be valid now and chain to a self-signed root. Every
+ * pathLen, carry critical name constraints if the CSR asked for them, be valid now and chain to a self-signed root. Every
  * problem found is returned in `details.errors`; the error code is the first one's. A re-import
  * later (the root operator renewed it) adds a new version and keeps the old ones. Activates the
  * CA and publishes its CRL.
@@ -398,6 +395,7 @@ export async function importCaCertificate(ctx: Context, actor: Actor, id: string
     public_key_spki: key.public_key_spki,
     path_length,
     subject: ca.subject_dn,
+    name_constraints: ca.name_constraints !== null,
   })
   if (!result.ok || !info) {
     const errors = result.errors.length ? result.errors : [{ code: 'invalid_certificate' as const, message: 'The certificate could not be parsed' }]
@@ -477,7 +475,7 @@ export async function renewCertificateAuthority(ctx: Context, actor: Actor, id: 
         public_key_spki: key.generated.public_key_spki,
         subject: ca.subject_dn,
         path_length: ca.max_path_length,
-        name_constraints: ca.name_constraints!,
+        name_constraints: ca.name_constraints,
       }),
     )
     return withTransaction(ctx, async (tx) => {
@@ -531,7 +529,7 @@ export async function renewCertificateAuthority(ctx: Context, actor: Actor, id: 
         subject: ca.subject_dn,
         not_after,
         path_length: ca.max_path_length,
-        name_constraints: ca.name_constraints!,
+        name_constraints: ca.name_constraints,
         crl_urls: [urls.crl],
         ca_issuer_urls: [urls.certificate],
       }),

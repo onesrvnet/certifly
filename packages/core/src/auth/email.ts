@@ -34,7 +34,7 @@ export const EMAIL_REAUTH_BUDGET = { limit: 5, window_seconds: 10 * 60 }
  * address is a validation error. Refused when the instance cannot send mail.
  */
 export async function requestEmailSignin(ctx: Context, input: { email: string; setup_token?: string | null }): Promise<void> {
-  assertEmailEnabled(ctx)
+  await assertEmailEnabled(ctx)
   const email = normalizeEmail(input.email)
   // Keyed by a hash: the table should not collect the addresses strangers typed in.
   const budget = await hit(ctx, `signin_email:${sha256(email)}`, EMAIL_SIGNIN_BUDGET.limit, EMAIL_SIGNIN_BUDGET.window_seconds)
@@ -73,7 +73,7 @@ export async function requestEmailSignin(ctx: Context, input: { email: string; s
  */
 export async function requestEmailReauth(ctx: Context, actor: Actor): Promise<void> {
   if (actor.kind !== 'session') throw new AuthorizationError('Use a signed-in session for this')
-  assertEmailEnabled(ctx)
+  await assertEmailEnabled(ctx)
   const [user] = await ctx.db.select({ email: schema.users.email }).from(schema.users).where(eq(schema.users.id, actor.id))
   if (!user) throw new NotFoundError('User not found')
   const budget = await hit(ctx, `reauth_email:${actor.id}`, EMAIL_REAUTH_BUDGET.limit, EMAIL_REAUTH_BUDGET.window_seconds)

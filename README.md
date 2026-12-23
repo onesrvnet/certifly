@@ -84,8 +84,8 @@ The depth is up to you: a root with one issuing CA works just as well.
 
 - **Your CA hierarchy, your way.** Create a root in certifly, or bring your own: certifly makes the
   key and CSR, you sign it wherever your root lives and upload the result. Below that, CAs sign
-  each other inside certifly. Intermediates require name constraints, so a CA can only ever issue
-  for the names you allowed it.
+  each other inside certifly. Name constraints can limit a CA to your domains, so even a
+  stolen key cannot sign for other names.
 - **Templates.** Rules for what a certificate may contain: which domains and IP ranges, key types,
   maximum lifetime and key usages. Every certificate, however it was requested, goes through one.
 - **Issuance.** Paste a CSR, or let certifly generate the key and download it once as PEM or
@@ -156,20 +156,43 @@ bun run dev
 
 Open http://localhost:3000 and sign in with your email address. In development, the sign-in code
 lands in Mailpit at http://localhost:8025. **The first person to sign in becomes the admin.**
-Everyone after that needs an invite, or comes in through your OIDC provider.
+Everyone after that needs an invite, or comes in through your OIDC provider if you allow that.
 
 ### Running it for real
 
-You need Docker with Compose and a domain name pointing at the server. Releases are published
-as `ghcr.io/onesrvnet/certifly` for amd64 and arm64.
+You need a Linux server and a domain name that points at it. Run on the server:
 
 ```sh
-mkdir certifly && cd certifly
+curl -fsSL https://raw.githubusercontent.com/onesrvnet/certifly/main/install.sh | sh
+```
+
+The script installs Docker if you want, asks for the domain and starts certifly in `/opt/certifly`,
+with a Let's Encrypt certificate or behind your own proxy. At the end it shows two things:
+
+1. **The master key. Save it offline.** Without it, all your CAs are lost, and a backup of the
+   database is useless.
+2. **The setup link.** Open it to create your account. certifly then takes you through email and
+   your first CA.
+
+**Updating:** run the same command again. It saves the database in `/opt/certifly/backups` first,
+where the last five backups stay, and keeps your settings. It leaves `compose.yml` alone too, so your own changes stay.
+
+**Backups:** keep copies of the database, of the `certifly-data` volume (recordings of SSH sessions)
+and, somewhere else, of the master key.
+
+**Your own proxy** (Traefik, nginx, …) must forward to `127.0.0.1:3000`, set `X-Forwarded-For` and be the
+only proxy in front of certifly: the last address in that header counts as the client's.
+
+<details>
+<summary>Installing by hand</summary>
+
+Releases are published as `ghcr.io/onesrvnet/certifly` for amd64 and arm64.
+
+```sh
+mkdir -p certifly/docker && cd certifly
 base=https://raw.githubusercontent.com/onesrvnet/certifly/main
-curl -fsSLO $base/compose.yml
-curl -fsSLO $base/compose.caddy.yml
-mkdir docker && curl -fsSL -o docker/Caddyfile $base/docker/Caddyfile
-curl -fsSL -o .env $base/.env.sample
+for file in compose.yml compose.caddy.yml docker/Caddyfile; do curl -fsSL -o $file $base/$file; done
+curl -fsSL -o .env $base/.env.sample && chmod 600 .env
 ```
 
 Fill in `.env`, generating each secret fresh:
@@ -178,27 +201,24 @@ Fill in `.env`, generating each secret fresh:
 |---|---|
 | `URL` | `https://certifly.example.com` |
 | `SECRET_KEY` | `openssl rand -hex 32` |
-| `CERTIFLY_MASTER_KEY` | `openssl rand -hex 32`, different from `SECRET_KEY`. **Keep a copy offline.** Without it, a backup of the database is useless. |
+| `CERTIFLY_MASTER_KEY` | `openssl rand -hex 32`, different from `SECRET_KEY`. Keep a copy offline. |
 | `POSTGRES_PASSWORD` | `openssl rand -hex 24` |
 | `SETUP_TOKEN` | `openssl rand -hex 16`. Only the person holding it can become the first admin. |
+| `TRUST_PROXY` | `true` |
 
-Add `SMTP_URL` and `SMTP_FROM` so certifly can send sign-in codes and alerts.
-
-**With Caddy**, which gets a Let's Encrypt certificate by itself (ports 80 and 443 must be
-reachable from the internet): set `CERTIFLY_DOMAIN=certifly.example.com`, then
+With Caddy, which gets the Let's Encrypt certificate (ports 80 and 443 must be reachable from the
+internet), also add these two lines:
 
 ```sh
-docker compose -f compose.yml -f compose.caddy.yml up -d
+CERTIFLY_DOMAIN=certifly.example.com
+COMPOSE_FILE=compose.yml:compose.caddy.yml
 ```
 
-**With your own proxy** (Traefik, nginx, …): run `docker compose up -d`. certifly listens on
-`127.0.0.1:3000`; terminate TLS in your proxy and set `TRUST_PROXY=true`. certifly then takes
-the client address from the last `X-Forwarded-For` entry, the one your proxy adds, so it must be
-the only proxy in front of certifly.
+Then run `docker compose up -d` and open `https://certifly.example.com/setup?token=<SETUP_TOKEN>`.
+Database migrations run whenever the container starts, so updating is
+`docker compose pull && docker compose up -d`.
 
-Then open `https://certifly.example.com/setup?token=<SETUP_TOKEN>`, create your account and
-remove `SETUP_TOKEN` from `.env`. Database migrations run whenever the container starts, so
-updating is `docker compose pull && docker compose up -d`.
+</details>
 
 ### Installing the CLI
 
@@ -256,11 +276,12 @@ one. The important ones are:
 | `DATABASE_URL` | PostgreSQL connection string |
 | `RECORDINGS_DIR` | Directory for the encrypted recordings of SSH sessions |
 | `SETUP_TOKEN` | One-time token the first sign-in must present |
-| `SMTP_URL`, `SMTP_FROM` | Outgoing email for sign-in codes, invites and alerts |
-| `OIDC_*` | Optional single sign-on through your identity provider |
+| `SMTP_URL`, `SMTP_FROM` | Outgoing email for sign-in codes, invites and alerts. Wins over Settings, Email |
+| `OIDC_*` | Optional single sign-on. Easier under Settings, Single sign-on; these win when set, and let everyone from the provider join as viewer |
 | `PKI_BASE_URL` | Base for the CRL and CA certificate URLs written into certificates. Defaults to `URL` |
 | `SERVICES` | Which roles this process runs: `web`, `worker`, `cron` |
 | `OIDC_GROUPS_CLAIM` | ID token claim whose values map onto certifly groups at sign-in |
+| `OIDC_TRUST_EMAIL` | Accept email addresses the provider does not confirm, for example with Microsoft Entra |
 | `EST_PROXY_SECRET` | Shared secret the TLS proxy sends, so EST re-enrollment can trust its client-certificate header |
 | `ACME_HTTP01_PORT`, `ACME_TLSALPN01_PORT` | Ports for ACME challenge checks (80 and 443) |
 

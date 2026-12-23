@@ -68,7 +68,7 @@ export async function createInvite(ctx: Context, actor: Actor, input: { email: s
 
   const link = new URL('/invite', ctx.base_url)
   link.searchParams.set('token', token)
-  const mailed = ctx.mailer.delivers
+  const mailed = await ctx.mailer.delivers()
   if (mailed) {
     const [inviter] = await ctx.db.select({ name: schema.users.name }).from(schema.users).where(eq(schema.users.id, actor.id))
     ctx.enqueue({

@@ -39,6 +39,7 @@ export const AUDIT_EVENT_NAMES = [
   'sessions.delete',
   'sessions.reauthenticate',
   'settings.update',
+  'setup.finish',
   'templates.archive',
   'templates.create',
   'templates.update',

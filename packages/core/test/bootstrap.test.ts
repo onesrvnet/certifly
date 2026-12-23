@@ -70,13 +70,15 @@ describe('after the first user', () => {
     }
   })
 
-  it('admits OpenID Connect users as viewers by default', () => {
-    expect(decideNewUser({ method: 'oidc', user_count: 1 })).toEqual({ allow: true, role: 'viewer', via: 'oidc' })
+  it('admits OpenID Connect users as viewers, if they may join', () => {
+    expect(decideNewUser({ method: 'oidc', user_count: 1, oidc_may_join: true })).toEqual({ allow: true, role: 'viewer', via: 'oidc' })
+    expect(decideNewUser({ method: 'oidc', user_count: 1, oidc_may_join: false })).toEqual({ allow: false, reason: 'invite_required' })
+    expect(decideNewUser({ method: 'oidc', user_count: 1 })).toEqual({ allow: false, reason: 'invite_required' })
   })
 
   it('lets the mapping hook choose the role of OpenID Connect users', () => {
-    expect(decideNewUser({ method: 'oidc', user_count: 1, oidc_role: 'admin' })).toEqual({ allow: true, role: 'admin', via: 'oidc' })
-    expect(decideNewUser({ method: 'oidc', user_count: 1, oidc_role: null })).toMatchObject({ role: 'viewer' })
+    expect(decideNewUser({ method: 'oidc', user_count: 1, oidc_may_join: true, oidc_role: 'admin' })).toEqual({ allow: true, role: 'admin', via: 'oidc' })
+    expect(decideNewUser({ method: 'oidc', user_count: 1, oidc_may_join: true, oidc_role: null })).toMatchObject({ role: 'viewer' })
   })
 
   it('prefers the invited role over the mapping hook', () => {
@@ -87,7 +89,7 @@ describe('after the first user', () => {
   })
 
   it('never lets the mapping hook affect email sign-in', () => {
-    expect(decideNewUser({ ...base, user_count: 1, oidc_role: 'admin' })).toMatchObject({ allow: false })
+    expect(decideNewUser({ ...base, user_count: 1, oidc_may_join: true, oidc_role: 'admin' })).toMatchObject({ allow: false })
   })
 })
 

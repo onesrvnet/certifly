@@ -732,7 +732,7 @@ async function sendWebhook(ctx: Context, config: { url: string; secret_enc: stri
 }
 
 async function sendEmail(ctx: Context, config: { recipients: string[] }, delivery: AlertDeliveryRow) {
-  if (!ctx.mailer.delivers) throw new DeliveryFailure('This instance cannot send mail (SMTP_URL is not set)')
+  if (!(await ctx.mailer.delivers())) throw new DeliveryFailure('This instance cannot send mail: email is not set up')
   const alert = describeAlert(delivery)
   const mail = renderMail({
     heading: alert.subject,

@@ -88,6 +88,8 @@ const schema = z
     OIDC_SCOPES: z.string().default('openid profile email'),
     /** Name of the ID token claim that lists the person's groups at the provider; mapped onto certifly groups at sign-in. */
     OIDC_GROUPS_CLAIM: optional(z.string()),
+    /** Accept email addresses the provider does not confirm with `email_verified`. */
+    OIDC_TRUST_EMAIL: flag,
   })
   .superRefine((env, ctx) => {
     const issue = (path: string, message: string) => ctx.addIssue({ code: 'custom', path: [path], message })

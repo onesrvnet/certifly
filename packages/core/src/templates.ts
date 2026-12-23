@@ -59,7 +59,7 @@ export interface TemplateSettings {
   renew_before_days: number
 }
 
-export type TemplatePresetId = 'webserver_tls' | 'mtls_server' | 'mtls_client' | 'server_client'
+export type TemplatePresetId = 'webserver_tls' | 'webserver_acme' | 'mtls_server' | 'mtls_client' | 'server_client' | 'device_est'
 
 const ALL_ALGORITHMS: LeafKeyAlgorithm[] = [...LEAF_KEY_ALGORITHMS]
 const serverDefaults = {
@@ -83,26 +83,31 @@ const serverDefaults = {
   renew_before_days: 30,
 } satisfies Omit<TemplateSettings, 'extended_key_usages'>
 
+const clientDefaults = {
+  ...serverDefaults,
+  allowed_san_types: ['dns', 'email', 'uri'],
+  require_san: false,
+  require_common_name: true,
+  allowed_subject_fields: ['CN', 'OU'],
+  max_ttl_seconds: 90 * DAY,
+  default_ttl_seconds: 30 * DAY,
+  key_usages: ['digital_signature'],
+  extended_key_usages: ['client_auth'],
+  renew_before_days: 7,
+} satisfies TemplateSettings
+
 /**
  * The built-in starting points. An admin picks one, then edits the values; nothing links a
  * template to its preset afterwards.
  */
 export const TEMPLATE_PRESETS: Record<TemplatePresetId, TemplateSettings> = {
   webserver_tls: { ...serverDefaults, extended_key_usages: ['server_auth'] },
+  // ACME and EST clients keep the key they make, so certifly never needs to generate one.
+  webserver_acme: { ...serverDefaults, extended_key_usages: ['server_auth'], allow_acme: true, allow_server_keygen: false },
   mtls_server: { ...serverDefaults, extended_key_usages: ['server_auth'] },
-  mtls_client: {
-    ...serverDefaults,
-    allowed_san_types: ['dns', 'email', 'uri'],
-    require_san: false,
-    require_common_name: true,
-    allowed_subject_fields: ['CN', 'OU'],
-    max_ttl_seconds: 90 * DAY,
-    default_ttl_seconds: 30 * DAY,
-    key_usages: ['digital_signature'],
-    extended_key_usages: ['client_auth'],
-    renew_before_days: 7,
-  },
+  mtls_client: clientDefaults,
   server_client: { ...serverDefaults, extended_key_usages: ['server_auth', 'client_auth'] },
+  device_est: { ...clientDefaults, allow_est: true, allow_server_keygen: false },
 }
 
 export const TEMPLATE_PRESET_IDS = Object.keys(TEMPLATE_PRESETS) as TemplatePresetId[]

@@ -2,7 +2,7 @@ import { checkPathLength, KEY_USAGE_FLAGS, sansOf } from './certificate'
 import { bytes, pemEncode, toDer } from './encoding'
 import { PkiError } from './errors'
 import { describePublicKey, type PublicKeyDescription } from './keys'
-import { nameConstraintsExtension, normalizeNameConstraints, type NameConstraintsInput } from './name-constraints'
+import { isEmptyNameConstraints, nameConstraintsExtension, normalizeNameConstraints, type NameConstraintsInput } from './name-constraints'
 import { dnToName, type DnAttribute, type San } from './names'
 import { x509Signing, type Signer } from './signer'
 import * as x509 from './x509'
@@ -79,8 +79,8 @@ export interface CaCsrParams {
   subject: string | DnAttribute[]
   /** null for unlimited. */
   path_length: number | null
-  /** Required: an externally signed CA must carry name constraints. */
-  name_constraints: NameConstraintsInput
+  /** Null when the CA may sign any name. */
+  name_constraints: NameConstraintsInput | null
 }
 
 export interface BuiltCsr {
@@ -96,7 +96,7 @@ function importParams(spki: x509.PublicKey): EcKeyImportParams | RsaHashedImport
 /**
  * A CSR for a CA whose certificate is signed outside certifly (e.g. by an offline root). It
  * requests the extensions the root operator should keep: BasicConstraints(CA, pathLen),
- * KeyUsage(keyCertSign, cRLSign, digitalSignature), NameConstraints (all critical) and SKI.
+ * KeyUsage(keyCertSign, cRLSign, digitalSignature), NameConstraints if there are any (all critical) and SKI.
  */
 export async function buildCaCsr(params: CaCsrParams): Promise<BuiltCsr> {
   const path_length = checkPathLength(params.path_length)
@@ -115,7 +115,7 @@ export async function buildCaCsr(params: CaCsrParams): Promise<BuiltCsr> {
       extensions: [
         new x509.BasicConstraintsExtension(true, path_length ?? undefined, true),
         new x509.KeyUsagesExtension(KEY_USAGE_FLAGS.key_cert_sign | KEY_USAGE_FLAGS.crl_sign | KEY_USAGE_FLAGS.digital_signature, true),
-        nameConstraintsExtension(constraints),
+        ...(isEmptyNameConstraints(constraints) ? [] : [nameConstraintsExtension(constraints)]),
         await x509.SubjectKeyIdentifierExtension.create(spki),
       ],
     },

@@ -25,7 +25,8 @@ const KINDS = [
   { value: 'external', icon: GlobeIcon },
 ] as const satisfies readonly { value: CaSigning; icon: unknown }[]
 
-const kind = ref<CaSigning | null>(null)
+/** The quick start links here for people who bring their own root. */
+const kind = ref<CaSigning | null>(useRoute().query.kind === 'external' ? 'external' : null)
 
 // Parents: active CAs that may still sign a CA below them.
 const { data: parents } = await useAsyncData(
@@ -43,7 +44,7 @@ const form = reactive({
   subject: { CN: '', O: '', OU: '', C: '', ST: '', L: '' } as Record<'CN' | 'O' | 'OU' | 'C' | 'ST' | 'L', string>,
   key_algorithm: 'ecdsa-p384' as KeyAlgorithm,
   validity_days: 3650,
-  path_length: 'unlimited' as (typeof PATH_LENGTHS)[number],
+  path_length: (kind.value === 'external' ? '1' : 'unlimited') as (typeof PATH_LENGTHS)[number],
   name_constraints: emptyConstraints(),
 })
 
@@ -71,7 +72,8 @@ watch(
   },
 )
 
-const needsConstraints = computed(() => kind.value !== 'self_signed')
+/** A limited parent only signs CAs that are limited too. */
+const needsConstraints = computed(() => kind.value === 'internal' && !!parent.value?.name_constraints)
 const hasPermitted = computed(() => form.name_constraints.permitted.dns.length + form.name_constraints.permitted.ip.length > 0)
 const ready = computed(
   () =>
@@ -240,7 +242,14 @@ const submit = useAction(async () => {
       </FormCard>
 
       <FormCard :step="4" :title="t('cas.new.constraints')" :info="t(`cas.new.constraintsHint.${kind}`)">
-        <CaNameConstraintsEditor v-model="form.name_constraints" />
+        <div class="flex flex-col gap-6">
+          <Alert v-if="kind !== 'self_signed' && !needsConstraints && !hasPermitted" class="border-warning/40 bg-warning-soft text-warning">
+            <TriangleAlertIcon />
+            <AlertTitle>{{ t('cas.new.unlimitedTitle') }}</AlertTitle>
+            <AlertDescription class="text-foreground">{{ t('cas.new.unlimited') }}</AlertDescription>
+          </Alert>
+          <CaNameConstraintsEditor v-model="form.name_constraints" />
+        </div>
       </FormCard>
 
       <div class="flex flex-wrap justify-end gap-2">

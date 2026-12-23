@@ -1,5 +1,6 @@
 import type { Context } from '@certifly/core/context'
 import { queueEventAlerts } from '@certifly/core/alerts'
+import { loadStoredSmtp } from '@certifly/core/mail-settings'
 import { createMailer } from '@certifly/core/mailer'
 import { FileRecordingStore } from '@certifly/core/recording-store'
 import { db } from 'hub:db'
@@ -16,13 +17,30 @@ export function useContext(): Context {
   const config = env()
   context = {
     db,
-    mailer: createMailer(config),
+    // SMTP_URL wins over the mail server an admin set up in the browser.
+    mailer: createMailer(config, () => loadStoredSmtp(db, config.SECRET_KEY)),
     base_url: config.URL,
     // Alert rules react to stored (and committed) audit events through a job.
     emit: (event) => queueEventAlerts(context!, event),
     enqueue: enqueueJob,
     secret_key: config.SECRET_KEY,
     setup_token: config.SETUP_TOKEN,
+    // The OIDC variables win over a provider an admin set up in the browser. They have always let
+    // everyone from the provider join.
+    sign_on_env:
+      config.OIDC_ISSUER && config.OIDC_CLIENT_ID && config.OIDC_CLIENT_SECRET
+        ? {
+            issuer: config.OIDC_ISSUER,
+            client_id: config.OIDC_CLIENT_ID,
+            client_secret: config.OIDC_CLIENT_SECRET,
+            display_name: config.OIDC_DISPLAY_NAME,
+            scopes: config.OIDC_SCOPES,
+            groups_claim: config.OIDC_GROUPS_CLAIM ?? null,
+            trust_email: config.OIDC_TRUST_EMAIL,
+            join: 'everyone',
+            domains: [],
+          }
+        : null,
     keys: deferredKeyProvider(),
     data_vault: deferredDataVault(),
     recordings: new FileRecordingStore(config.RECORDINGS_DIR),

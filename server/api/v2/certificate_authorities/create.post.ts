@@ -32,8 +32,8 @@ const validity_days = z.number().int().min(1).max(36_500)
  * `signing` picks the kind: `self_signed` makes a root and signs it at once; `internal` has the
  * CA signed by the active parent `parent_ca_id`; `external` generates the key and a CSR and leaves
  * the CA `pending_certificate` until its certificate is imported. `name_constraints` (permitted
- * and excluded DNS suffixes, IP CIDRs, email domains) are optional for a root and required
- * otherwise, and an internal CA's must lie inside its parent's. pathLen and validity must fit
+ * and excluded DNS suffixes, IP CIDRs, email domains) are optional; without them the CA may
+ * sign any name. When the parent has some, an internal CA's are required and must lie inside them. pathLen and validity must fit
  * inside the parent's. Refusals carry the crypto layer's code, e.g. `name_constraints_not_subset`,
  * `path_length_exceeded`, `validity_not_nested`. Admins only, from a recently re-authenticated
  * session (`reauth_required`); API keys are refused.

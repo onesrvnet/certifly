@@ -15,7 +15,6 @@ import { bytes, certificateToPem, parseCertificate, parseCertificateBundle, type
 import { PkiError } from './errors'
 import { describePublicKey } from './keys'
 import {
-  hasPermittedSubtrees,
   isEmptyNameConstraints,
   nameConstraintsExtension,
   nameConstraintsSubsetProblems,
@@ -89,8 +88,8 @@ export interface IntermediateParams {
   not_before?: Date
   not_after: Date
   path_length: number | null
-  /** Required, and a subset of the parent's when the parent has any. */
-  name_constraints: NameConstraintsInput
+  /** Null for a CA that may sign any name; a subset of the parent's when the parent has any. */
+  name_constraints: NameConstraintsInput | null
   /** The parent's CRL URL(s), for the CDP. */
   crl_urls: readonly string[]
   /** The parent's certificate URL(s), for AIA caIssuers. */
@@ -129,7 +128,6 @@ export async function signIntermediate(params: IntermediateParams): Promise<Issu
   }
 
   const constraints = normalizeNameConstraints(params.name_constraints)
-  if (!hasPermittedSubtrees(constraints)) throw new PkiError('invalid_name_constraints', 'A subordinate CA needs at least one permitted name constraint')
   const parentConstraints = readNameConstraints(parent)
   if (parentConstraints) {
     const problems = nameConstraintsSubsetProblems(constraints, parentConstraints)
@@ -145,8 +143,8 @@ export async function signIntermediate(params: IntermediateParams): Promise<Issu
     new x509.KeyUsagesExtension(CA_KEY_USAGE | KEY_USAGE_FLAGS.digital_signature, true),
     await x509.SubjectKeyIdentifierExtension.create(spki),
     new x509.AuthorityKeyIdentifierExtension(await keyIdentifier(parent)),
-    nameConstraintsExtension(constraints),
   ]
+  if (!isEmptyNameConstraints(constraints)) extensions.push(nameConstraintsExtension(constraints))
   if (crl_urls.length) extensions.push(new x509.CRLDistributionPointsExtension(crl_urls))
   if (ca_issuer_urls.length) extensions.push(new x509.AuthorityInfoAccessExtension({ caIssuers: ca_issuer_urls }))
 
@@ -197,6 +195,8 @@ export interface ImportExpectation {
   /** The pathLen requested in the CSR; null for unlimited. */
   path_length: number | null
   subject: string
+  /** Whether the CSR asked for name constraints; a certificate without them is refused then. */
+  name_constraints: boolean
   now?: Date
 }
 
@@ -231,7 +231,7 @@ function validAt(cert: x509.X509Certificate, now: Date): boolean {
 /**
  * Checks a CA certificate signed outside certifly before it is installed: it must be for our key,
  * be a CA with the requested pathLen, keyCertSign and cRLSign, carry the expected subject and
- * critical NameConstraints, be valid now, and chain (verified link by link) to a self-signed root
+ * critical NameConstraints when they were requested, be valid now, and chain (verified link by link) to a self-signed root
  * included in `chain`.
  */
 export async function validateImportedCaCertificate(
@@ -288,8 +288,8 @@ export async function validateImportedCaCertificate(
   if (!subjectMatches) fail('subject_mismatch', `The subject is "${cert.subject}", expected "${expected.subject}"`)
 
   const nc = readNameConstraints(cert)
-  if (!nc) fail('name_constraints_missing', 'NameConstraints are required for a subordinate CA')
-  else if (!nc.critical) fail('name_constraints_not_critical', 'NameConstraints must be critical')
+  if (!nc && expected.name_constraints) fail('name_constraints_missing', 'The CSR asked for NameConstraints, but the certificate has none')
+  if (nc && !nc.critical) fail('name_constraints_not_critical', 'NameConstraints must be critical')
 
   if (now.getTime() < cert.notBefore.getTime()) fail('not_yet_valid', 'The certificate is not valid yet')
   if (now.getTime() > cert.notAfter.getTime()) fail('expired', 'The certificate has expired')

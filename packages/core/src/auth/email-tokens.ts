@@ -22,13 +22,13 @@ export function normalizeEmail(input: string): string {
 }
 
 /** Throws unless this instance can send mail; without it, codes and links would reach nobody. */
-export function assertEmailEnabled(ctx: Context) {
-  if (!ctx.mailer.delivers) throw new AuthorizationError('Signing in by email is not available on this instance', 'email_disabled')
+export async function assertEmailEnabled(ctx: Context) {
+  if (!(await ctx.mailer.delivers())) throw new AuthorizationError('Signing in by email is not available on this instance', 'email_disabled')
 }
 
 /** Email a one-time link and code. `meta` is carried through to verification. */
 export async function issueEmailToken(ctx: Context, input: { email: string; meta?: EmailTokenMeta; purpose?: 'sign_in' | 'reauth' }) {
-  assertEmailEnabled(ctx)
+  await assertEmailEnabled(ctx)
   const id = randomUUID()
   const token = randomToken()
   const code = randomCode()
@@ -47,7 +47,7 @@ export async function issueEmailToken(ctx: Context, input: { email: string; meta
 
 /** Consume a link token. */
 export async function consumeLinkToken(ctx: Context, token: string): Promise<EmailToken> {
-  assertEmailEnabled(ctx)
+  await assertEmailEnabled(ctx)
   const [record] = await ctx.db
     .update(schema.emailTokens)
     .set({ consumed_at: new Date() })
@@ -68,7 +68,7 @@ export async function consumeLinkToken(ctx: Context, token: string): Promise<Ema
  * token, which is burned after too many.
  */
 export async function consumeCode(ctx: Context, input: { email: string; code: string }): Promise<EmailToken> {
-  assertEmailEnabled(ctx)
+  await assertEmailEnabled(ctx)
   const email = input.email.trim().toLowerCase()
   const invalid = () => new AuthenticationError('This code is invalid or has expired', 'invalid_code')
   const [record] = await ctx.db

@@ -4,6 +4,7 @@ import { eventFor, recordEvent, withTransaction } from '../audit'
 import type { Context } from '../context'
 import { safeEqualString } from '../crypto'
 import { AuthorizationError, ConflictError } from '../errors'
+import { startSetup } from './setup-wizard'
 import { normalizeEmail } from './email-tokens'
 import { defaultName, PROVISION_LOCK_ID, type User } from './provision'
 
@@ -34,17 +35,17 @@ type TokenSetupState = { kind: 'empty' } | { kind: 'pending'; user: User } | { k
 const configuredToken = (ctx: Context) => ctx.setup_token?.trim() || null
 
 /** Token setup is off when the instance can send mail (setup then goes by email) or has no token. */
-const tokenSetupEnabled = (ctx: Context) => !ctx.mailer.delivers && !!configuredToken(ctx)
+const tokenSetupEnabled = async (ctx: Context) => !!configuredToken(ctx) && !(await ctx.mailer.delivers())
 
 export async function setupMethod(ctx: Context, options: { oidc_enabled: boolean }): Promise<SetupMethod | null> {
   const state = await tokenSetupState(ctx.db)
   if (state.kind === 'empty') {
-    if (ctx.mailer.delivers) return 'email'
+    if (await ctx.mailer.delivers()) return 'email'
     if (configuredToken(ctx)) return 'token'
     return options.oidc_enabled ? 'oidc_only' : 'unavailable'
   }
   // Once someone has an account, only an unfinished token setup is left to do.
-  return state.kind === 'pending' && tokenSetupEnabled(ctx) ? 'token' : null
+  return state.kind === 'pending' && (await tokenSetupEnabled(ctx)) ? 'token' : null
 }
 
 /**
@@ -58,7 +59,7 @@ export async function setupMethod(ctx: Context, options: { oidc_enabled: boolean
  */
 export async function bootstrapAdmin(ctx: Context, input: { setup_token: string; email: string; name?: string }): Promise<User> {
   const expected = configuredToken(ctx)
-  if (!expected || ctx.mailer.delivers) throw unavailable()
+  if (!expected || (await ctx.mailer.delivers())) throw unavailable()
   const email = normalizeEmail(input.email)
 
   const tokenOk = safeEqualString(input.setup_token.trim(), expected)
@@ -81,6 +82,7 @@ export async function bootstrapAdmin(ctx: Context, input: { setup_token: string;
       .insert(schema.users)
       .values({ email, name: input.name?.trim() || defaultName(email), role: 'admin' })
       .returning()
+    await startSetup(tx, user!.id, { has_identity: false })
     await recordEvent(
       ctx,
       eventFor(

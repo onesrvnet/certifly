@@ -127,6 +127,24 @@ describe.skipIf(!OPENSSL_VERSION)('CA hierarchy checked with OpenSSL', { timeout
     opensslOk(['verify', '-CAfile', 'root.pem', '-untrusted', 'l2.pem', 'l3.pem'], { cwd: tmp.dir })
   })
 
+  it('signs a CA without name constraints, unless its parent has some', async () => {
+    const pair = await caKey('ecdsa-p256')
+    const open = {
+      public_key_spki: pair.public_key_spki,
+      subject: 'CN=certifly Test Open',
+      not_after: daysFromNow(365),
+      path_length: 0,
+      name_constraints: null,
+      crl_urls: [],
+      ca_issuer_urls: [],
+    }
+    const cert = await signIntermediate({ ...open, issuer_certificate: root.der, signer: rootKey.signer })
+    tmp.write('open.pem', cert.pem)
+    opensslOk(['verify', '-x509_strict', '-CAfile', 'root.pem', 'open.pem'], { cwd: tmp.dir })
+    expect(text('open.pem')).not.toContain('Name Constraints')
+    await expect(signIntermediate({ ...open, issuer_certificate: l2.der, signer: l2Key.signer })).rejects.toMatchObject({ code: 'name_constraints_not_subset' })
+  })
+
   it('issues server and client leaves that openssl verify accepts', async () => {
     const server = await leaf('server')
     const client = await leaf('client')
@@ -377,7 +395,7 @@ describe.skipIf(!OPENSSL_VERSION)('externally signed CA checked with OpenSSL', {
     const csr = await buildCaCsr({ signer: key.signer, public_key_spki: key.public_key_spki, subject, path_length: 0, name_constraints: constraints })
     const certPem = signWithRoot(csr.pem, 'ext-l2', good)
     const rootPem = opensslOk(['x509', '-in', 'ext-root.pem'], { cwd: tmp.dir })
-    const result = await validateImportedCaCertificate(certPem, rootPem, { public_key_spki: key.public_key_spki, path_length: 0, subject })
+    const result = await validateImportedCaCertificate(certPem, rootPem, { public_key_spki: key.public_key_spki, path_length: 0, subject, name_constraints: true })
     expect(result.errors).toEqual([])
     expect(result.ok).toBe(true)
     expect(result.chain).toHaveLength(1)
@@ -406,7 +424,7 @@ describe.skipIf(!OPENSSL_VERSION)('externally signed CA checked with OpenSSL', {
     const csr = await buildCaCsr({ signer: l2.signer, public_key_spki: l2.public_key_spki, subject, path_length: 1, name_constraints: constraints })
     const certPem = signWithRoot(csr.pem, 'ext-l2b', good.replace('pathlen:0', 'pathlen:1'))
     const rootPem = opensslOk(['x509', '-in', 'ext-root.pem'], { cwd: tmp.dir })
-    expect((await validateImportedCaCertificate(certPem, [rootPem], { public_key_spki: l2.public_key_spki, path_length: 1, subject })).ok).toBe(true)
+    expect((await validateImportedCaCertificate(certPem, [rootPem], { public_key_spki: l2.public_key_spki, path_length: 1, subject, name_constraints: true })).ok).toBe(true)
     const l3 = await caKey('ecdsa-p256')
     const l3Cert = await signIntermediate({
       issuer_certificate: certPem,
@@ -432,7 +450,7 @@ describe.skipIf(!OPENSSL_VERSION)('externally signed CA checked with OpenSSL', {
     const csr = await buildCaCsr({ signer: key.signer, public_key_spki: key.public_key_spki, subject, path_length: 0, name_constraints: constraints })
     const certPem = signWithRoot(csr.pem, 'ext-l2-legacy', good, 'legacy-root')
     const rootPem = opensslOk(['x509', '-in', 'legacy-root.pem'], { cwd: tmp.dir })
-    const result = await validateImportedCaCertificate(certPem, rootPem, { public_key_spki: key.public_key_spki, path_length: 0, subject })
+    const result = await validateImportedCaCertificate(certPem, rootPem, { public_key_spki: key.public_key_spki, path_length: 0, subject, name_constraints: true })
     expect(result.errors).toEqual([])
     opensslOk(['verify', '-CAfile', 'legacy-root.pem', 'ext-l2-legacy.pem'], { cwd: tmp.dir })
   })
@@ -447,7 +465,7 @@ describe.skipIf(!OPENSSL_VERSION)('externally signed CA checked with OpenSSL', {
     const csr = await buildCaCsr({ signer: other.signer, public_key_spki: other.public_key_spki, subject, path_length: 0, name_constraints: constraints })
     const certPem = signWithRoot(csr.pem, `bad-${code}`, extensions)
     const rootPem = opensslOk(['x509', '-in', 'ext-root.pem'], { cwd: tmp.dir })
-    const result = await validateImportedCaCertificate(certPem, rootPem, { public_key_spki: key.public_key_spki, path_length: 0, subject })
+    const result = await validateImportedCaCertificate(certPem, rootPem, { public_key_spki: key.public_key_spki, path_length: 0, subject, name_constraints: true })
     expect(result.ok).toBe(false)
     expect(result.errors.map((e) => e.code)).toContain(code)
     expect(result.chain).toEqual([])
@@ -460,9 +478,10 @@ describe.skipIf(!OPENSSL_VERSION)('externally signed CA checked with OpenSSL', {
       public_key_spki: key.public_key_spki,
       path_length: 0,
       subject: 'CN=Someone Else',
+      name_constraints: true,
     })
     expect(wrongSubject.errors.map((e) => e.code)).toEqual(['subject_mismatch'])
-    const noRoot = await validateImportedCaCertificate(certPem, [], { public_key_spki: key.public_key_spki, path_length: 0, subject })
+    const noRoot = await validateImportedCaCertificate(certPem, [], { public_key_spki: key.public_key_spki, path_length: 0, subject, name_constraints: true })
     expect(noRoot.errors.map((e) => e.code)).toEqual(['chain_incomplete'])
   })
 })

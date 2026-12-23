@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { toast } from 'vue-sonner'
 
+import type { Checklist } from '~/types/api'
+
 /** Instance settings (admins). Kept minimal: more settings appear here as features need them. */
 definePageMeta({ titleKey: 'settings.title', requires: ['instance', 'read_settings'] })
 
@@ -29,6 +31,12 @@ const saveDays = useAction(async () => {
   toast.success(t('common.saved'))
 })
 
+const { data: checklist } = await useAsyncData('setup-checklist', async () => (await rpc('setup_checklist.get')).data, { default: () => null as Checklist | null })
+const showChecklist = useAction(async (visible: boolean) => {
+  checklist.value = (await rpc('setup_checklist.update', { visible })).data
+  toast.success(t('common.saved'))
+})
+
 const save = useAction(async () => {
   settings.value = (await rpc('settings.update', { key: 'instance.name', value: name.value.trim() })).data
   toast.success(t('common.saved'))
@@ -50,6 +58,13 @@ const save = useAction(async () => {
           <Button type="submit" :loading="save.busy" :disabled="!canUpdate || !dirty || !name.trim()">{{ t('common.save') }}</Button>
         </div>
       </form>
+    </SettingsSection>
+
+    <SettingsSection :title="t('checklist.title')" :description="t('checklist.setting')">
+      <div class="flex items-center gap-2">
+        <Switch id="show-checklist" :model-value="checklist?.visible ?? false" :disabled="!canUpdate || showChecklist.busy" @update:model-value="showChecklist" />
+        <Label for="show-checklist">{{ t('checklist.show') }}</Label>
+      </div>
     </SettingsSection>
 
     <SettingsSection :title="t('settings.general.recordings')" :description="t('settings.general.recordingsDescription')">

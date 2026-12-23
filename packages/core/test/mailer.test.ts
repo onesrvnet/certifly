@@ -35,7 +35,7 @@ describe('createMailer', () => {
   it('logs whole mails to the console during development when nothing is configured', async () => {
     const info = vi.spyOn(console, 'info').mockImplementation(() => {})
     const mailer = createMailer({ NODE_ENV: 'development' })
-    expect(mailer.delivers).toBe(true)
+    expect(await mailer.delivers()).toBe(true)
     await mailer.send(mail)
     expect(info).toHaveBeenCalledOnce()
     expect(String(info.mock.calls[0]![0])).toContain('ann@example.com')
@@ -46,7 +46,7 @@ describe('createMailer', () => {
     const info = vi.spyOn(console, 'info').mockImplementation(() => {})
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const mailer = createMailer({ NODE_ENV: 'production' })
-    expect(mailer.delivers).toBe(false)
+    expect(await mailer.delivers()).toBe(false)
     await mailer.send({ ...mail, subject: 'Your sign-in code: 123456', html: '<p>Body</p>' })
     expect(info).not.toHaveBeenCalled()
     const logged = warn.mock.calls.flat().map(String).join(' ')
@@ -55,7 +55,19 @@ describe('createMailer', () => {
     expect(logged).not.toContain('123456')
   })
 
-  it('delivers in production when SMTP is configured', () => {
-    expect(createMailer({ NODE_ENV: 'production', SMTP_URL: 'smtp://localhost:2525' }).delivers).toBe(true)
+  it('delivers in production when SMTP is configured', async () => {
+    expect(await createMailer({ NODE_ENV: 'production', SMTP_URL: 'smtp://localhost:2525' }).delivers()).toBe(true)
+  })
+
+  it('uses the stored mail server, unless the environment has one', async () => {
+    const stored = async () => ({ host: 'mail.example.com', port: 465, security: 'tls' as const, username: null, password: null, from_name: 'certifly', from_address: 'pki@example.com' })
+    const mailer = createMailer({ NODE_ENV: 'production' }, stored)
+    expect(await mailer.delivers()).toBe(true)
+    expect(await mailer.describe()).toMatchObject({ source: 'stored', smtp: { host: 'mail.example.com' } })
+
+    const fromEnv = createMailer({ NODE_ENV: 'production', SMTP_URL: 'smtp://ann:s%40cret@smtp.example.com', SMTP_FROM: 'certifly <ca@example.com>' }, stored)
+    const described = await fromEnv.describe()
+    expect(described).toMatchObject({ source: 'env', smtp: { host: 'smtp.example.com', port: 587, username: 'ann', from_name: 'certifly', from_address: 'ca@example.com' } })
+    expect(JSON.stringify(described)).not.toContain('s@cret')
   })
 })

@@ -4,6 +4,7 @@ import type { EmitEvent } from './audit'
 import type { EnqueueJob } from './jobs'
 import type { Mailer } from './mailer'
 import type { RecordingStore } from './recording-store'
+import type { SignOnConfig } from './sign-on'
 
 /** Dependencies shared by all domain operations. */
 export interface Context {
@@ -19,6 +20,8 @@ export interface Context {
   secret_key: string
   /** The server's SETUP_TOKEN: when set, the very first sign-in must present it. */
   setup_token?: string | null
+  /** The identity provider from the server's OIDC variables; wins over the one set up in the browser. */
+  sign_on_env?: SignOnConfig | null
   /** Holds and signs with CA private keys; core never sees key bytes. */
   keys: CaKeyProvider
   /** Encrypts what is too large for the database, such as session recordings. */

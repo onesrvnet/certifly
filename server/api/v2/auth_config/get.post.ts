@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { setupMethod } from '@certifly/core/auth/setup'
+import { activeSignOn } from '@certifly/core/sign-on'
 
 /**
  * Get the sign-in configuration
@@ -16,15 +17,16 @@ import { setupMethod } from '@certifly/core/auth/setup'
  */
 export default defineRpc(z.object({}), async () => {
   const ctx = useContext()
-  const method = await setupMethod(ctx, { oidc_enabled: oidcEnabled() })
+  const sign_on = await activeSignOn(ctx)
+  const method = await setupMethod(ctx, { oidc_enabled: sign_on !== null })
   const needsSetup = method !== null
   return {
     data: {
       needs_setup: needsSetup,
       setup_method: method,
       setup_token_required: needsSetup && !!ctx.setup_token?.trim(),
-      email_enabled: ctx.mailer.delivers,
-      oidc: { enabled: oidcEnabled(), display_name: env().OIDC_DISPLAY_NAME },
+      email_enabled: await ctx.mailer.delivers(),
+      oidc: { enabled: sign_on !== null, display_name: sign_on?.display_name ?? '' },
     },
   }
 })

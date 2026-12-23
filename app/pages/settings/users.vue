@@ -22,7 +22,8 @@ const query = ref('')
 const debouncedQuery = refDebounced(query, 300)
 const includeDeactivated = ref(true)
 const pager = useCursorPages(PAGE_SIZE)
-const inviteOpen = ref(false)
+/** The checklist on the dashboard links straight to the dialog. */
+const inviteOpen = ref(useRoute().query.invite === '1')
 
 watch([debouncedQuery, includeDeactivated], () => pager.reset())
 

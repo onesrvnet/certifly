@@ -72,19 +72,14 @@
     "signInDescription": "Use your email address, a passkey or your company sign-in.",
     "signInDescriptionNoEmail": "Use a passkey or your company sign-in.",
     "setupTitle": "Set up certifly",
-    "setupDescription": "Nobody has signed in yet. The first person to sign in becomes the admin.",
-    "tokenSetupDescription": "This instance cannot send email. Enter its setup token to create the admin account. Started before? Use the same email address to continue.",
-    "setupUnavailableDescription": "certifly is not ready to be set up yet.",
     "noSetupMethod": "This instance cannot send email and has neither a setup token nor a company sign-in, so nobody can set it up yet. Set SETUP_TOKEN, SMTP_URL or OIDC_ISSUER and restart it.",
     "email": "Email",
     "emailPlaceholder": "you{'@'}example.com",
     "setupToken": "Setup token",
     "setupTokenHint": "This instance asks for the SETUP_TOKEN that was set when it was installed.",
-    "tokenSetupEmailHint": "Your address for this account. Nothing is sent to it.",
     "name": "Name",
     "namePlaceholder": "Your name",
     "continueWithEmail": "Continue with email",
-    "createAdmin": "Continue and become admin",
     "createAdminAccount": "Create admin account",
     "continueWith": "Continue with {provider}",
     "or": "or",
@@ -128,13 +123,45 @@
     "signedInAsOtherHint": "Accepting signs you out of that account and into the new one.",
     "acceptAndSwitch": "Sign out and accept"
   },
-  "finishSetup": {
-    "title": "Secure your account",
-    "description": "Add a passkey now, so you can sign in again later.",
-    "whyTitle": "You need it to sign in again",
-    "why": "This instance cannot send email, so a passkey is the way back in once you sign out. If you skip this, run setup again with the setup token and the same email address to get back in.",
-    "stale": "This setup session is too old to add a passkey. Sign out and run setup again with the setup token and the same email address.",
-    "later": "Later"
+  "setup": {
+    "signedInAs": "Signed in as {email}.",
+    "steps": {
+      "label": "Setup steps",
+      "account": "Account",
+      "masterKey": "Master key",
+      "email": "Email"
+    },
+    "account": {
+      "title": "Create your account",
+      "description": "This first account is the admin of this certifly.",
+      "emailTip": "Nothing is sent to it now. If you started before, use the same address to continue.",
+      "createWithPasskey": "Create account with passkey"
+    },
+    "passkey": {
+      "title": "Add a passkey",
+      "what": "With a passkey you sign in by fingerprint, face or security key.",
+      "skip": "Continue without passkey",
+      "stale": "You started too long ago to add a passkey. Sign out and open the setup link again."
+    },
+    "masterKey": {
+      "title": "Save the master key",
+      "description": "It encrypts the private keys of all your CAs.",
+      "warningTitle": "Without it, all your CAs are lost",
+      "warning": "Database backups do not contain it, and nobody can restore it. Keep a copy offline, for example in a password manager.",
+      "where": "It is in the .env file on the server, under this name:",
+      "saved": "I saved the master key offline"
+    },
+    "email": {
+      "neededTitle": "Email is your only way to sign in",
+      "needed": "You have no passkey, so you need sign-in codes by email.",
+      "skip": "Skip"
+    },
+    "done": {
+      "title": "certifly is ready",
+      "text": "Next, create the certificate authority that signs your certificates.",
+      "firstCa": "Create your first CA",
+      "dashboard": "Go to dashboard"
+    }
   },
   "passkeys": {
     "signIn": "Sign in with a passkey",
@@ -203,6 +230,103 @@
     "delete": "Delete",
     "deleteTitle": "Delete this API key?",
     "deleteDescription": "Anything that uses {name} stops working."
+  },
+  "checklist": {
+    "title": "Get started",
+    "finished": "Everything is set up",
+    "progress": "{done} of {total}",
+    "hide": "Hide the checklist for all admins",
+    "skip": "Not needed",
+    "unskip": "Undo",
+    "setting": "The checklist for setting up certifly.",
+    "show": "Show it on the dashboard for all admins",
+    "states": {
+      "open": "open",
+      "done": "done",
+      "skipped": "not needed"
+    },
+    "items": {
+      "ca": {
+        "title": "Create your first CA",
+        "text": "It signs the certificates for your servers and clients.",
+        "button": "Create"
+      },
+      "certificate": {
+        "title": "Issue a certificate",
+        "text": "See that it works, with a certificate for one of your servers.",
+        "button": "Issue"
+      },
+      "invite": {
+        "title": "Invite people",
+        "text": "Colleagues get their own sign-in and role.",
+        "button": "Invite"
+      },
+      "alerts": {
+        "title": "Alerts",
+        "text": "Get an email or a webhook call before a certificate expires.",
+        "button": "Set up"
+      },
+      "sign_on": {
+        "title": "Single sign-on",
+        "text": "People sign in with your identity provider.",
+        "button": "Set up"
+      },
+      "ssh_gateway": {
+        "title": "SSH gateway",
+        "text": "People reach your servers through it, with approval and recordings.",
+        "button": "Set up"
+      },
+      "ssh_host": {
+        "title": "First SSH host",
+        "text": "One command on the server adds it.",
+        "button": "Add"
+      }
+    }
+  },
+  "quickStart": {
+    "title": "Create your first CA",
+    "organization": "Organisation",
+    "organizationPlaceholder": "Example GmbH",
+    "domains": "Domains",
+    "domainsTip": "The templates allow these names and everything below them. The CA itself is not limited to them.",
+    "domainsPlaceholder": "corp.example.com",
+    "badDomain": "{value} is not a domain name.",
+    "templates": "Templates",
+    "templatesTip": "Rules for the certificates you issue. You can change them later.",
+    "presets": {
+      "webserver_tls": {
+        "title": "Web server",
+        "text": "HTTPS, 90 days"
+      },
+      "webserver_acme": {
+        "title": "Web server with ACME",
+        "text": "Renews itself, 90 days"
+      },
+      "mtls_server": {
+        "title": "Internal service",
+        "text": "mTLS server, 90 days"
+      },
+      "mtls_client": {
+        "title": "User or laptop",
+        "text": "mTLS client, 30 days"
+      },
+      "device_est": {
+        "title": "Device with EST",
+        "text": "mTLS client, renews itself, 30 days"
+      }
+    },
+    "creates": "Creates",
+    "root": "{name} Root CA",
+    "issuing": "{name} Issuing CA",
+    "years": "{count} years",
+    "ownRoot": "I have my own root",
+    "submit": "Create",
+    "done": {
+      "title": "Your CA is ready",
+      "text": "Devices trust its certificates once the root certificate is installed on them.",
+      "download": "Download root certificate",
+      "issue": "Issue a certificate"
+    }
   },
   "dashboard": {
     "welcome": "Welcome, {name}",
@@ -329,6 +453,9 @@
     },
     "settings": {
       "update": "Setting changed"
+    },
+    "setup": {
+      "finish": "Setup finished"
     },
     "cli_logins": {
       "approve": "Command-line sign-in approved",
@@ -484,6 +611,90 @@
       "recordingsDescription": "How long recordings of SSH sessions are kept.",
       "retention": "Keep recordings for",
       "retentionTip": "Older recordings are deleted for good. A shorter time also applies to the recordings you have now."
+    },
+    "email": {
+      "title": "Email",
+      "description": "The mail server for sign-in codes, invites and alerts.",
+      "status": {
+        "none": "Not set up",
+        "log": "Server log",
+        "stored": "Set up",
+        "env": "Set up"
+      },
+      "fromEnv": "Set in .env on the server (SMTP_URL). Change it there and restart certifly.",
+      "logTitle": "Mails are not sent",
+      "log": "This is a development server. Mails go to its log until you set up a mail server.",
+      "server": "Server",
+      "port": "Port",
+      "security": "Encryption",
+      "securityTip": "STARTTLS is usual on port 587, TLS on port 465. Without encryption, sign-in codes and the password can be read on the way.",
+      "securities": {
+        "starttls": "STARTTLS",
+        "tls": "TLS",
+        "none": "None"
+      },
+      "username": "User",
+      "usernameTip": "Leave it empty if the server needs no sign-in.",
+      "password": "Password",
+      "passwordKept": "Unchanged",
+      "fromName": "Sender name",
+      "fromAddress": "Sender address",
+      "sendTest": "Send test",
+      "sent": "Test mail sent to {email}",
+      "saved": "The mail server works. Saved.",
+      "remove": {
+        "button": "Remove",
+        "title": "Remove the mail server?",
+        "text": "certifly can no longer send sign-in codes, invites or alerts.",
+        "people": "One person can only sign in by email and will be locked out. | {count} people can only sign in by email and will be locked out.",
+        "done": "Mail server removed"
+      }
+    },
+    "signOn": {
+      "title": "Single sign-on",
+      "description": "People sign in with your identity provider, over OpenID Connect.",
+      "on": "Set up",
+      "off": "Not set up",
+      "fromEnv": "Set in .env on the server (OIDC_ISSUER and others). Change it there and restart certifly.",
+      "callback": "Redirect URI for your provider",
+      "issuer": "Issuer URL",
+      "issuerTip": "Your provider shows it in its OpenID Connect settings. It is the address in front of /.well-known/openid-configuration.",
+      "clientId": "Client ID",
+      "clientSecret": "Client secret",
+      "name": "Button text",
+      "nameTip": "The sign-in page shows: Continue with {name}",
+      "join": "Who may join",
+      "joins": {
+        "invited": "Only invited people",
+        "everyone": "Everyone from the provider, as viewer"
+      },
+      "domains": "Email domains",
+      "domainsTip": "Only people with an address at these domains may join without an invite. Subdomains count separately.",
+      "openWarning": "Anyone with an account at this provider can join. With a public provider such as Google, that is everyone.",
+      "advanced": "Advanced",
+      "scopes": "Scopes",
+      "groupsClaim": "Groups claim",
+      "groupsClaimTip": "The ID token claim that lists a person's groups. certifly adds them to the matching groups when they sign in.",
+      "trustEmail": "Trust email addresses from this provider",
+      "trustEmailTip": "For providers that do not confirm addresses (claim email_verified), such as Microsoft Entra.",
+      "trustEmailWarning": "Turn this on only if people cannot choose their own address at the provider. Otherwise someone could sign in as a colleague.",
+      "testAndSave": "Test and save",
+      "tested": "Signing in worked. Saved.",
+      "testFailed": "The test sign-in failed. Nothing was changed.",
+      "testErrors": {
+        "oidc_state": "It was interrupted. Try again.",
+        "oidc_email": "The provider did not confirm your email address (claim email_verified). If you trust this provider, allow it under Advanced.",
+        "sign_on_refused": "The provider refused certifly. Check the client secret.",
+        "sign_on_test_expired": "It took longer than ten minutes. Try again.",
+        "other": "The provider's answer could not be used. The server's log has the details."
+      },
+      "remove": {
+        "button": "Remove",
+        "title": "Remove single sign-on?",
+        "text": "Nobody can sign in with this provider any more. Accounts stay.",
+        "people": "One person has no other way to sign in and will be locked out. | {count} people have no other way to sign in and will be locked out.",
+        "done": "Single sign-on removed"
+      }
     }
   },
   "users": {
@@ -551,11 +762,29 @@
     "setup_token_required": "This instance needs its setup token for the first sign-in.",
     "setup_token_invalid": "The setup token is not correct.",
     "token_setup_unavailable": "Setting up with the setup token is not available on this instance.",
+    "setup_finished": "Setup is already finished.",
+    "setup_passkey_missing": "Add a passkey first.",
+    "setup_step_required": "This step cannot be skipped.",
+    "setup_email_missing": "Set up email first. It is your only way to sign in.",
     "setup_email_mismatch": "Setup was started with a different email address. Use that address to continue.",
     "reauth_required": "Confirm it is you again to do this.",
     "reauth_stale": "Your company sign-in did not confirm a fresh sign-in. Try again.",
     "reauth_mismatch": "You signed in with a different account. Use the account you are signed in with here.",
     "email_disabled": "This instance cannot send email. Use a passkey or your company sign-in.",
+    "mail_sign_in_refused": "The mail server refused the user or password.",
+    "mail_unreachable": "The mail server cannot be reached. Check server and port.",
+    "mail_encryption_failed": "No encrypted connection to the mail server. Check port and encryption.",
+    "mail_sender_refused": "The mail server refused the sender or recipient address.",
+    "mail_failed": "The mail server did not take the mail.",
+    "sign_on_unreachable": "The provider's configuration cannot be read. Check the issuer URL.",
+    "sign_on_secret_required": "Enter the client secret for this provider.",
+    "sign_on_set_in_env": "Single sign-on is set in .env on the server.",
+    "sign_on_needed_to_sign_in": "You can only sign in with this provider. Add a passkey first.",
+    "sign_on_test_expired": "This test has expired. Start it again.",
+    "mail_password_required": "Enter the password for this mail server.",
+    "mail_needed_to_sign_in": "You can only sign in by email. Add a passkey first.",
+    "mail_not_set_up": "Email is not set up.",
+    "mail_set_in_env": "Email is set in .env on the server. Change it there.",
     "not_found": "Not found.",
     "invalid_invite": "This invite is invalid or has expired.",
     "conflict": "That conflicts with the current state. Reload and try again.",
@@ -566,7 +795,6 @@
     "slug_taken": "This slug is already taken.",
     "invalid_dn": "Check the subject. A CA needs a common name; the country must be two capital letters.",
     "invalid_name_constraints": "A name constraint is not valid. Use DNS names like example.com and CIDR ranges like 10.0.0.0/8.",
-    "name_constraints_required": "Add at least one permitted DNS suffix or IP range.",
     "name_constraints_not_subset": "The name constraints must lie inside the parent CA's.",
     "path_length_exceeded": "The path length must be below the parent CA's.",
     "validity_not_nested": "The CA must expire before its parent does.",
@@ -582,6 +810,7 @@
     "invalid_input": "Check what you entered and try again.",
     "template_slug_taken": "Another template already uses this slug.",
     "template_outside_name_constraints": "These rules lie outside the CA's name constraints:",
+    "invalid_domain": "Enter plain domain names, such as corp.example.com.",
     "invalid_domain_pattern": "These are not domain patterns; use api.example.com, *.example.com or **.example.com:",
     "invalid_cidr": "These are not CIDR ranges (host bits must be zero):",
     "allowed_dns_required": "Add at least one domain pattern. DNS names, email domains and URI hosts are matched against them.",
@@ -768,9 +997,11 @@
       "constraints": "Name constraints",
       "constraintsHint": {
         "self_signed": "Optional for a root. Many clients ignore them on a trust anchor.",
-        "internal": "Required. They must lie inside the parent's constraints.",
-        "external": "Required. Add at least one permitted DNS suffix or IP range."
+        "internal": "Limit the names this CA can sign. When the parent has constraints, these must lie inside them.",
+        "external": "Limit the names this CA can sign. They go into the CSR."
       },
+      "unlimitedTitle": "This CA can sign any name",
+      "unlimited": "If its key is stolen, someone can fake any website for devices that trust your root. Permit only your domains to prevent that.",
       "submit": "Create CA",
       "submitExternal": "Create CA and CSR",
       "created": "{name} was created",
@@ -974,6 +1205,14 @@
       "webserver_tls": {
         "title": "Webserver TLS",
         "description": "HTTPS for websites and APIs. DNS names required."
+      },
+      "webserver_acme": {
+        "title": "Webserver with ACME",
+        "description": "HTTPS certificates that certbot, Caddy or Traefik request and renew themselves."
+      },
+      "device_est": {
+        "title": "Device with EST",
+        "description": "Routers, printers and other devices that enroll and renew themselves over EST. Needs a common name."
       },
       "mtls_server": {
         "title": "mTLS server",
@@ -1607,7 +1846,8 @@
       "minutes": "{count} min"
     },
     "units": {
-      "hours": "hours"
+      "hours": "hours",
+      "days": "days"
     },
     "extensions": {
       "pty": "Terminal",
@@ -1947,6 +2187,9 @@
     "title": "SSH keys",
     "yubikeys": "YubiKeys",
     "tip": "The gateway recognises you by these keys.",
+    "publicKey": "Public key",
+    "publicKeyTip": "Paste your public key, the contents of a .pub file such as ~/.ssh/id_ed25519.pub.",
+    "publicKeyPlaceholder": "ssh-ed25519 AAAA...",
     "add": "Add key",
     "added": "Key added",
     "namePlaceholder": "Laptop",

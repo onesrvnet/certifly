@@ -6,6 +6,7 @@ import { safeEqualString } from '../crypto'
 import { AuthenticationError, AuthorizationError } from '../errors'
 import type { Actor, Role } from '../policies'
 import { normalizeEmail } from './email-tokens'
+import { startSetup } from './setup-wizard'
 
 export type User = typeof schema.users.$inferSelect
 
@@ -18,7 +19,7 @@ export interface SigninProfile {
   groups?: string[]
 }
 
-/** How the person proved who they are. Only OpenID Connect may create accounts nobody invited. */
+/** How the person proved who they are. Only OpenID Connect may create accounts nobody invited, if the admin allows it. */
 export type SigninMethod = 'email' | 'oidc'
 
 export interface ProvisionOptions {
@@ -33,6 +34,8 @@ export interface ProvisionOptions {
    * created; later group changes do not change roles.
    */
   oidc_role?: (profile: SigninProfile) => Role | null | undefined
+  /** Whether the provider's settings let this person join without an invite. */
+  oidc_may_join?: boolean
 }
 
 /** Arbitrary constant that serialises account creation, so two first sign-ins cannot both become admin. */
@@ -48,7 +51,7 @@ export type NewUserDecision =
  * - On an instance without any user, the first sign-in becomes `admin`; when a setup token
  *   is configured it must also be presented (or have been proven at the email step).
  * - Afterwards only people with a pending invite (their invited role) and OpenID Connect
- *   users (`oidc_role`, default `viewer`) get in.
+ *   users who may join without one (`oidc_role`, default `viewer`) get in.
  */
 export function decideNewUser(input: {
   user_count: number
@@ -59,6 +62,7 @@ export function decideNewUser(input: {
   invite?: { role: Role } | null
   method: SigninMethod
   oidc_role?: Role | null
+  oidc_may_join?: boolean
 }): NewUserDecision {
   if (input.user_count === 0) {
     const expected = input.setup_token?.trim() || null
@@ -69,7 +73,7 @@ export function decideNewUser(input: {
     return { allow: true, role: 'admin', via: 'bootstrap' }
   }
   if (input.invite) return { allow: true, role: input.invite.role, via: 'invite' }
-  if (input.method === 'oidc') return { allow: true, role: input.oidc_role ?? 'viewer', via: 'oidc' }
+  if (input.method === 'oidc' && input.oidc_may_join) return { allow: true, role: input.oidc_role ?? 'viewer', via: 'oidc' }
   return { allow: false, reason: 'invite_required' }
 }
 
@@ -144,6 +148,7 @@ export async function provisionUser(ctx: Context, profile: SigninProfile, option
       invite,
       method: options.method,
       oidc_role: options.oidc_role?.(profile),
+      oidc_may_join: options.oidc_may_join,
     })
     if (!decision.allow) throw refusal(decision.reason)
 
@@ -153,6 +158,7 @@ export async function provisionUser(ctx: Context, profile: SigninProfile, option
       .returning()
     if (invite) await tx.update(schema.invites).set({ accepted_at: new Date() }).where(eq(schema.invites.id, invite.id))
     if (profile.identity) await linkIdentity(tx, user!.id, profile.identity)
+    if (decision.via === 'bootstrap') await startSetup(tx, user!.id, { has_identity: !!profile.identity })
     await recordEvent(
       ctx,
       eventFor({ id: user!.id, role: user!.role, kind: 'session', reauth_at: null }, 'users.create', { type: 'user', id: user!.id }, { role: user!.role, via: decision.via }),

@@ -50,7 +50,7 @@ const iconFor = (ca: CertificateAuthority) => (ca.signing === 'self_signed' ? La
       <h3 class="text-lg font-medium">{{ t('cas.empty') }}</h3>
       <p class="max-w-md text-sm text-muted-foreground">{{ t('cas.emptyHint') }}</p>
       <Button v-if="canCreate" as-child class="mt-2">
-        <NuxtLink to="/certificate-authorities/new"><PlusIcon />{{ t('cas.create') }}</NuxtLink>
+        <NuxtLink to="/certificate-authorities/start"><PlusIcon />{{ t('cas.create') }}</NuxtLink>
       </Button>
     </div>
 

@@ -1,6 +1,8 @@
 import type { H3Event } from 'h3'
 import * as client from 'openid-client'
 import type { SigninProfile } from '@certifly/core/auth/provision'
+import { ValidationError } from '@certifly/core/errors'
+import type { ActiveSignOn, SignOnConfig } from '@certifly/core/sign-on'
 
 /** Why an external sign-in was refused; shown on the sign-in page as `?error=`. */
 export class ProviderError extends Error {
@@ -9,49 +11,75 @@ export class ProviderError extends Error {
   }
 }
 
-export const OIDC_ID = 'oidc'
+/** The settings page a test sign-in comes back to. */
+export const SIGN_ON_PAGE = '/settings/sign-on'
 
-export const oidcEnabled = () => {
-  const config = env()
-  return Boolean(config.OIDC_ISSUER && config.OIDC_CLIENT_ID && config.OIDC_CLIENT_SECRET)
-}
+const discover = (config: SignOnConfig) => client.discovery(new URL(config.issuer), config.client_id, config.client_secret)
 
-let configuration: Promise<client.Configuration> | undefined
+let known: { key: string; configuration: Promise<client.Configuration> } | undefined
 
-/** The provider's discovery document, fetched once per process and retried after a failure. */
-export function oidcConfiguration() {
-  const config = env()
-  configuration ??= client.discovery(new URL(config.OIDC_ISSUER!), config.OIDC_CLIENT_ID!, config.OIDC_CLIENT_SECRET!).catch((error) => {
-    configuration = undefined
+/** The provider's discovery document, fetched once per process and provider, and again after a failure. */
+export function oidcConfiguration(config: SignOnConfig) {
+  const key = JSON.stringify([config.issuer, config.client_id, config.client_secret])
+  if (known?.key === key) return known.configuration
+  const configuration = discover(config).catch((error) => {
+    if (known?.key === key) known = undefined
     throw error
   })
+  known = { key, configuration }
   return configuration
+}
+
+/** Check that the provider's configuration can be read, for an admin who has just entered it. */
+export async function reachProvider(config: SignOnConfig): Promise<void> {
+  await discover(config).catch((error) => {
+    logServerError('[auth] looking up the identity provider failed', error, {})
+    throw new ValidationError("The provider's configuration cannot be read. Check the issuer URL.", 'sign_on_unreachable')
+  })
+}
+
+/** Send the browser to the provider. What `flow` carries comes back in the callback. */
+export async function startOidcFlow(event: H3Event, config: SignOnConfig, flow: Omit<AuthFlow, 'codeVerifier' | 'state'>, extra: Record<string, string> = {}) {
+  const codeVerifier = client.randomPKCECodeVerifier()
+  const state = client.randomState()
+  // Every field is named, to drop what an abandoned flow may have left in the cookie.
+  await (await authFlowSession(event)).update({ setupToken: undefined, return_to: undefined, reauth: undefined, test: undefined, ...flow, codeVerifier, state })
+  const url = client.buildAuthorizationUrl(await oidcConfiguration(config), {
+    redirect_uri: oidcCallbackUrl(),
+    scope: config.scopes,
+    code_challenge: await client.calculatePKCECodeChallenge(codeVerifier),
+    code_challenge_method: 'S256',
+    state,
+    ...extra,
+  })
+  return sendRedirect(event, url.toString())
 }
 
 /**
  * The verified identity behind an ID token. The provider must vouch for the email address
  * (`email_verified: true`): anyone who can register an unverified address at the provider
- * could otherwise sign in as its owner.
+ * could otherwise sign in as its owner. An admin can vouch for the provider instead (`trust_email`).
  */
-export function oidcProfile(claims: client.IDToken | undefined): SigninProfile {
+export function oidcProfile(claims: client.IDToken | undefined, config: Pick<ActiveSignOn, 'provider' | 'groups_claim' | 'trust_email'>): SigninProfile {
   if (!claims) throw new ProviderError('oidc_failed')
   const email = typeof claims.email === 'string' ? claims.email : undefined
-  if (!email || claims.email_verified !== true) throw new ProviderError('oidc_email')
+  // Trusting the provider covers a claim it leaves out, never one that says the address is unconfirmed.
+  const verified = claims.email_verified === true || (config.trust_email && claims.email_verified === undefined)
+  if (!email || !verified) throw new ProviderError('oidc_email')
   return {
     email,
     name: typeof claims.name === 'string' ? claims.name : undefined,
-    identity: { provider: OIDC_ID, subject: claims.sub },
-    groups: oidcGroups(claims),
+    identity: { provider: config.provider, subject: claims.sub },
+    groups: oidcGroups(claims, config.groups_claim),
   }
 }
 
 /**
- * The group names in the claim `OIDC_GROUPS_CLAIM` names, or undefined when it is not configured
+ * The group names in the claim `name`, or undefined when none is configured
  * or the ID token has no such claim (then memberships are left as they are). A claim that is
  * present but not a list of strings counts as an empty list.
  */
-export function oidcGroups(claims: client.IDToken): string[] | undefined {
-  const name = env().OIDC_GROUPS_CLAIM
+export function oidcGroups(claims: client.IDToken, name: string | null): string[] | undefined {
   if (!name || !(name in claims)) return undefined
   const value = (claims as Record<string, unknown>)[name]
   const list = Array.isArray(value) ? value : typeof value === 'string' ? value.split(/[,\s]+/) : []
@@ -73,6 +101,8 @@ interface AuthFlow {
     /** When the redirect to the provider started (epoch ms); its sign-in must be newer. */
     started_at: number
   }
+  /** Set when an admin tries out a provider they have just entered. */
+  test?: { id: string; session_id: string }
 }
 
 /** Short-lived state of a running provider sign-in. */

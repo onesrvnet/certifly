@@ -1,4 +1,4 @@
-import * as client from 'openid-client'
+import { activeSignOn } from '@certifly/core/sign-on'
 
 /**
  * Start signing in with the configured OpenID Connect provider (authorization code flow
@@ -6,23 +6,10 @@ import * as client from 'openid-client'
  * `?redirect=` the page to go on to.
  */
 export default defineEventHandler(async (event) => {
-  if (!oidcEnabled()) throw createError({ statusCode: 404 })
+  const config = await activeSignOn(useContext())
+  if (!config) throw createError({ statusCode: 404 })
   await limit(event, 'signinRequest', clientIp(event))
   const query = getQuery(event)
   const setupToken = typeof query.setup_token === 'string' ? query.setup_token : undefined
-
-  const codeVerifier = client.randomPKCECodeVerifier()
-  const state = client.randomState()
-  const flow = await authFlowSession(event)
-  // Drop what an abandoned re-authentication may have left in the flow cookie.
-  await flow.update({ codeVerifier, state, setupToken, return_to: safeReturnPath(query.redirect), reauth: undefined })
-
-  const url = client.buildAuthorizationUrl(await oidcConfiguration(), {
-    redirect_uri: oidcCallbackUrl(),
-    scope: env().OIDC_SCOPES,
-    code_challenge: await client.calculatePKCECodeChallenge(codeVerifier),
-    code_challenge_method: 'S256',
-    state,
-  })
-  return sendRedirect(event, url.toString())
+  return startOidcFlow(event, config, { setupToken, return_to: safeReturnPath(query.redirect) })
 })

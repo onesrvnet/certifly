@@ -107,10 +107,10 @@ const restore = useAction(async (key: SshUserKey) => {
         <FieldGroup>
           <Field>
             <div class="flex items-center gap-1.5">
-              <FieldLabel for="user-key">{{ t('ssh.sign.publicKey') }}</FieldLabel>
-              <InfoTip :text="t('ssh.sign.publicKeyTip')" />
+              <FieldLabel for="user-key">{{ t('sshUserKeys.publicKey') }}</FieldLabel>
+              <InfoTip :text="t('sshUserKeys.publicKeyTip')" />
             </div>
-            <Textarea id="user-key" v-model="publicKey" rows="4" required spellcheck="false" autocomplete="off" class="font-mono text-xs break-all" :placeholder="t('ssh.sign.publicKeyPlaceholder')" />
+            <Textarea id="user-key" v-model="publicKey" rows="4" required spellcheck="false" autocomplete="off" class="font-mono text-xs break-all" :placeholder="t('sshUserKeys.publicKeyPlaceholder')" />
           </Field>
           <Field>
             <FieldLabel for="user-key-name">{{ t('sshSecurityKeys.name') }}</FieldLabel>
