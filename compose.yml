@@ -10,6 +10,8 @@ services:
       DATABASE_URL: "postgres://certifly:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/certifly"
     # Only on this machine: your proxy terminates TLS and forwards here.
     ports: ["127.0.0.1:3000:3000"]
+    # Recordings of SSH sessions, encrypted. Back it up along with the database.
+    volumes: ["certifly-data:/data"]
     depends_on:
       postgres: { condition: service_healthy }
 
@@ -26,4 +28,5 @@ services:
       interval: 5s
 
 volumes:
+  certifly-data:
   postgres-data:

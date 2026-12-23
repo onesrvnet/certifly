@@ -5,7 +5,7 @@ import { toast } from 'vue-sonner'
 import type { SshSecurityKey } from '~/types/api'
 
 /**
- * Registered SSH security keys (YubiKeys) with rename and revoke. Without `user` it lists the
+ * Registered SSH security keys (YubiKeys) with rename, revoke and restore. Without `user` it lists the
  * signed-in person's own; admins pass a person to see and revoke theirs.
  */
 const props = defineProps<{ user?: { id: string; name: string } }>()
@@ -16,17 +16,11 @@ const auth = useAuthStore()
 const showError = useErrorToast()
 
 // Not awaited: the list also opens in a dialog, after the page has rendered.
-const { data: keys, status } = useAsyncData(
+const { data: keys, status, refresh } = useAsyncData(
   `ssh-security-keys-${props.user?.id ?? 'own'}`,
   async () => (await rpc('ssh_security_keys.list', props.user ? { user_id: props.user.id } : {})).data,
   { default: () => [] as SshSecurityKey[] },
 )
-
-/** `SHA256:Qk7v…x2Fo`: enough to compare with ssh-keygen -l; the full one is in the tooltip. */
-function shortFingerprint(fingerprint: string) {
-  const [prefix, hash = ''] = fingerprint.split(':')
-  return hash.length > 12 ? `${prefix}:${hash.slice(0, 4)}…${hash.slice(-4)}` : fingerprint
-}
 
 function revokedLine(key: SshSecurityKey) {
   const date = d(new Date(key.revoked_at!), { dateStyle: 'medium' })
@@ -62,6 +56,11 @@ const revoke = useAction(async () => {
   revoking.value = null
   toast.success(t('sshSecurityKeys.revokedToast'))
 })
+const restore = useAction(async (key: SshSecurityKey) => {
+  await rpc('ssh_security_keys.restore', { id: key.id })
+  toast.success(t('sshUserKeys.restoredToast'))
+  await refresh()
+})
 </script>
 
 <template>
@@ -90,6 +89,7 @@ const revoke = useAction(async () => {
         <PencilIcon class="size-4" />
       </Button>
       <Button v-if="key.permissions.revoke" variant="outline" size="sm" @click="revoking = key">{{ t('sshSecurityKeys.revoke') }}</Button>
+      <Button v-if="key.permissions.restore" variant="outline" size="sm" :loading="restore.busy" @click="restore(key)">{{ t('sshSecurityKeys.restore') }}</Button>
     </li>
   </ul>
   <div v-else-if="status === 'pending'" class="h-20 animate-pulse rounded-md border bg-muted/40" />
@@ -117,7 +117,7 @@ const revoke = useAction(async () => {
     <DialogContent class="sm:max-w-md">
       <DialogHeader>
         <DialogTitle>{{ t('sshSecurityKeys.revokeTitle', { name: revoking?.name ?? '' }) }}</DialogTitle>
-        <DialogDescription>{{ t('sshSecurityKeys.revokeDescription', revoking?.active_certificates ?? 0) }}</DialogDescription>
+        <DialogDescription>{{ t('sshUserKeys.revokeText') }}</DialogDescription>
       </DialogHeader>
       <DialogFooter>
         <Button variant="outline" @click="revoking = null">{{ t('common.cancel') }}</Button>

@@ -1,9 +1,11 @@
 import { schema } from '@certifly/db'
-import { and, isNotNull, lt, or } from 'drizzle-orm'
+import { and, eq, isNotNull, lt, or } from 'drizzle-orm'
 import { deleteExpiredAcmeNonces, deleteExpiredAcmeOrders } from './acme'
 import { SESSION_IDLE_MS } from './auth/sessions'
 import type { Context } from './context'
 import { MAX_WINDOW_SEC } from './rate-limit'
+import { deleteExpiredSshRecordings } from './ssh-recordings'
+import { cleanupSshSessions } from './ssh-sessions'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
@@ -61,8 +63,12 @@ export async function cleanupExpired(ctx: Context, now = new Date()) {
     .delete(schema.sshSecurityKeyEnrollments)
     .where(lt(schema.sshSecurityKeyEnrollments.expires_at, ago(RETENTION.shortLivedMs)))
     .returning({ id: schema.sshSecurityKeyEnrollments.id })
-  const hostChallenges = await ctx.db.delete(schema.sshHostChallenges).where(lt(schema.sshHostChallenges.expires_at, ago(RETENTION.shortLivedMs))).returning({ id: schema.sshHostChallenges.id })
+  // Rules for an event that is gone would wait forever.
+  const retiredRules = await ctx.db.delete(schema.alertRules).where(eq(schema.alertRules.event, 'ssh_host_expiring')).returning({ id: schema.alertRules.id })
   const joinTokens = await ctx.db.delete(schema.sshJoinTokens).where(lt(schema.sshJoinTokens.expires_at, ago(RETENTION.inviteMs))).returning({ id: schema.sshJoinTokens.id })
+
+  const sshSessions = await cleanupSshSessions(ctx, ago(RETENTION.shortLivedMs), now)
+  const sshRecordings = await deleteExpiredSshRecordings(ctx, now)
 
   const acmeNonces = await deleteExpiredAcmeNonces(ctx, now)
   const acmeOrders = await deleteExpiredAcmeOrders(ctx, ago(RETENTION.acmeOrderMs))
@@ -74,9 +80,12 @@ export async function cleanupExpired(ctx: Context, now = new Date()) {
     invites: invites.length,
     cli_logins: cliLogins.length,
     cli_sessions: cliSessions.length,
-    ssh_host_challenges: hostChallenges.length,
+    alert_rules_retired: retiredRules.length,
     ssh_security_key_enrollments: keyEnrollments.length,
     ssh_join_tokens: joinTokens.length,
+    ssh_session_requests: sshSessions.requests,
+    ssh_sessions_lost: sshSessions.lost,
+    ssh_recordings: sshRecordings,
     acme_nonces: acmeNonces,
     acme_orders: acmeOrders,
   }

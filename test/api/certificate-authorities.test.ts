@@ -6,7 +6,7 @@ import type { Context } from '@certifly/core/context'
 import { rewrapCaKeys } from '@certifly/core/ca-keys'
 import { rebuildDueCrls } from '@certifly/core/crls'
 import { type Database, schema } from '@certifly/db'
-import { LocalKeyProvider, loadKeyvaultConfig } from '@certifly/keyvault'
+import { DataVault, LocalKeyProvider, loadKeyvaultConfig } from '@certifly/keyvault'
 import { setup } from '@nuxt/test-utils/e2e'
 import { drizzle } from 'drizzle-orm/postgres-js'
 import postgres from 'postgres'
@@ -64,7 +64,7 @@ async function workerContext(master_key = process.env.CERTIFLY_MASTER_KEY!, prev
   const sql = postgres(process.env.DATABASE_URL!, { max: 2, onnotice: () => {} })
   const db = drizzle(sql, { schema, casing: 'snake_case' }) as unknown as Database
   const config = await loadKeyvaultConfig({ master_key, previous_master_keys: previous, session_secret: process.env.SECRET_KEY! })
-  const ctx = { db, keys: new LocalKeyProvider(config), pki_base_url: process.env.URL!, emit: () => {}, enqueue: () => {} } as unknown as Context
+  const ctx = { db, keys: new LocalKeyProvider(config), data_vault: new DataVault(config), pki_base_url: process.env.URL!, emit: () => {}, enqueue: () => {} } as unknown as Context
   return { ctx, close: () => sql.end() }
 }
 

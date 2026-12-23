@@ -1,7 +1,7 @@
 import { index, jsonb, pgEnum, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core'
 import { id } from './columns'
 
-export const actorType = pgEnum('actor_type', ['user', 'api_key', 'acme', 'est', 'system', 'cli', 'ssh_host'])
+export const actorType = pgEnum('actor_type', ['user', 'api_key', 'acme', 'est', 'system', 'cli', 'ssh_host', 'ssh_gateway'])
 
 /**
  * The audit log: who did what to which thing. Append-only: core has no function that

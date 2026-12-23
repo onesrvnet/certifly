@@ -7,42 +7,36 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
-)
-
-// Key modes for user certificates.
-const (
-	// KeyModeAuto uses a throwaway key unless a host group requires a security key.
-	KeyModeAuto = "auto"
-	// KeyModeSK always uses the security key, also where a throwaway key would do.
-	KeyModeSK = "sk"
 )
 
 // Config is ~/.config/certifly/config.json.
 type Config struct {
 	Server string `json:"server"`
-	// KeyMode is KeyModeAuto or KeyModeSK.
-	KeyMode string `json:"key_mode"`
 	// SKKey is the private key handle file of the security key (an ed25519-sk key), if one was made.
 	SKKey string `json:"sk_key,omitempty"`
-	// SSHIntegration makes plain `ssh` use certifly: an Include in ~/.ssh/config, and the
-	// certificates in the person's own ssh-agent. Off, certifly keeps to its own folder and agent.
-	SSHIntegration bool `json:"ssh_integration"`
-	// SSHIntegrationAsked is set once the person answered the question at the first sign-in.
-	SSHIntegrationAsked bool `json:"ssh_integration_asked"`
-	// Agent is the ssh-agent socket to use; empty means $SSH_AUTH_SOCK, or the CLI's own agent.
-	Agent string `json:"agent,omitempty"`
 	// DefaultLogins maps a host group slug to the login picked first.
 	DefaultLogins map[string]string `json:"default_logins,omitempty"`
 	// Theme is "auto", "light" or "dark".
 	Theme string `json:"theme"`
-	// AutoRenew renews certificates when the TUI starts and they are close to expiring.
-	AutoRenew bool `json:"auto_renew"`
+	// Colors is one of ColorSchemes.
+	Colors string `json:"colors"`
+	// Animations moves and fades things in the TUI.
+	Animations bool `json:"animations"`
+	// Mouse lets the TUI take clicks and the wheel.
+	Mouse bool `json:"mouse"`
 }
+
+// The values Theme and Colors take, the default first.
+var (
+	Themes       = []string{"auto", "light", "dark"}
+	ColorSchemes = []string{"certifly", "catppuccin", "terminal"}
+)
 
 // Default is the configuration before anything was set.
 func Default() Config {
-	return Config{KeyMode: KeyModeAuto, Theme: "auto", AutoRenew: true}
+	return Config{Theme: Themes[0], Colors: ColorSchemes[0], Animations: true, Mouse: true}
 }
 
 // Dir is the CLI's own directory: $XDG_CONFIG_HOME/certifly or ~/.config/certifly.
@@ -76,11 +70,11 @@ func Load() (Config, error) {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return cfg, err
 	}
-	if cfg.KeyMode == "" {
-		cfg.KeyMode = KeyModeAuto
+	if !slices.Contains(Themes, cfg.Theme) {
+		cfg.Theme = Themes[0]
 	}
-	if cfg.Theme == "" {
-		cfg.Theme = "auto"
+	if !slices.Contains(ColorSchemes, cfg.Colors) {
+		cfg.Colors = ColorSchemes[0]
 	}
 	return cfg, nil
 }

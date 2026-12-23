@@ -2,15 +2,15 @@
 import { ChevronRightIcon, PencilIcon, Trash2Icon } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 
-import type { SshCertificate, SshHost, SshHostGroup } from '~/types/api'
+import type { SshHost, SshHostGroup } from '~/types/api'
 
 /**
- * One SSH host: its names and keys, the host certificate it holds now and the ones before it.
- * Operators and admins edit or remove it; alert mails link here.
+ * One SSH host: its names, where the gateway connects to, and its keys. Operators and admins edit
+ * or remove it.
  */
 definePageMeta({ header: false, requires: ['instance', 'read_ssh_hosts'] })
 
-const { t, d, locale } = useI18n()
+const { t, locale } = useI18n()
 const rpc = useRpc()
 const route = useRoute()
 const router = useRouter()
@@ -27,24 +27,6 @@ if (error.value || !host.value) throw pageError(error.value, t('errorPage.notFou
 useHead({ title: () => host.value?.name ?? t('nav.sshHosts') })
 
 const canManage = computed(() => auth.can('instance', 'manage_ssh_hosts'))
-
-const { data: certificates, refresh: refreshCertificates } = await useAsyncData(
-  `ssh-host-certs-${id.value}`,
-  async () => {
-    const all: SshCertificate[] = []
-    let cursor: string | undefined
-    do {
-      const res = await rpc('ssh_certificates.list', { host_id: id.value, kind: 'host', cursor, limit: 200 })
-      all.push(...res.data)
-      cursor = res.next_cursor ?? undefined
-    } while (cursor)
-    auth.remember(all)
-    return all
-  },
-  { default: () => [] as SshCertificate[] },
-)
-/** One valid certificate per host key; the one ending last is shown as the current one. */
-const current = computed(() => certificates.value.filter((c) => c.status === 'active').sort((a, b) => b.valid_before.localeCompare(a.valid_before)))
 
 const { data: hostGroups } = await useAsyncData(
   'ssh-host-groups-for-edit',
@@ -65,11 +47,7 @@ const { data: hostGroups } = await useAsyncData(
 const editOpen = ref(false)
 function saved(next: SshHost) {
   host.value = next
-  void refreshCertificates()
 }
-
-const revoking = ref<SshCertificate | null>(null)
-const revokeOpen = computed({ get: () => !!revoking.value, set: (open) => { if (!open) revoking.value = null } })
 
 const deleteOpen = ref(false)
 const remove = useAction(async () => {
@@ -98,7 +76,9 @@ const keyType = (key: string) => key.trim().split(/\s+/)[0] ?? ''
           <div class="flex flex-wrap gap-2">
             <MetaChip v-if="auth.can('instance', 'read_ssh_host_groups')" :label="t('sshHosts.detail.hostGroup')"><NuxtLink :to="`/ssh/host-groups/${host.host_group.id}`" class="text-primary underline-offset-4 hover:underline">{{ host.host_group.name }}</NuxtLink></MetaChip>
             <MetaChip v-else :label="t('sshHosts.detail.hostGroup')">{{ host.host_group.name }}</MetaChip>
-            <MetaChip :label="t('sshHosts.detail.lastSeen')">{{ host.last_seen_at ? timeAgo(host.last_seen_at, locale) : t('sshHosts.row.neverSynced') }}</MetaChip>
+            <MetaChip :label="t('sshHosts.detail.lastSession')">{{ host.last_seen_at ? timeAgo(host.last_seen_at, locale) : t('sshHosts.detail.none') }}</MetaChip>
+            <MetaChip :label="t('sshHosts.dialog.address')"><span class="font-mono">{{ host.address ?? host.hostnames[0] }}</span></MetaChip>
+            <MetaChip :label="t('sshGateways.dialog.port')">{{ host.port }}</MetaChip>
           </div>
         </div>
         <div v-if="canManage" class="flex flex-wrap gap-2">
@@ -121,30 +101,9 @@ const keyType = (key: string) => key.trim().split(/\s+/)[0] ?? ''
           </CardContent>
         </Card>
       </div>
-
-      <Card>
-        <CardHeader><CardTitle>{{ t('sshHosts.detail.current') }}</CardTitle></CardHeader>
-        <CardContent class="flex flex-col gap-4">
-          <p v-if="!current.length" class="text-sm text-muted-foreground">{{ t('sshHosts.detail.noCertificate') }}</p>
-          <div v-for="cert in current" :key="cert.id" class="flex min-w-0 flex-col gap-3">
-            <CaCopyField :label="t('sshHosts.detail.certificate')" :value="cert.certificate" />
-            <div class="flex flex-wrap gap-2">
-              <MetaChip :label="t('sshHosts.detail.validUntil')">{{ d(new Date(cert.valid_before), { dateStyle: 'medium', timeStyle: 'short' }) }}</MetaChip>
-              <MetaChip :label="t('sshHosts.detail.serial')"><span class="font-mono">{{ cert.serial }}</span></MetaChip>
-              <MetaChip :label="t('sshHosts.detail.fingerprint')"><span class="font-mono">{{ cert.fingerprint }}</span></MetaChip>
-            </div>
-          </div>
-        </CardContent>
-      </Card>
-
-      <section class="flex flex-col gap-3">
-        <h3 class="text-lg font-semibold tracking-tight">{{ t('sshHosts.detail.history') }}</h3>
-        <SshCertRows :rows="certificates" :empty="t('sshHosts.detail.noHistory')" @revoke="revoking = $event" />
-      </section>
     </div>
 
-    <SshHostDialog v-model:open="editOpen" :host="host" :host-groups="hostGroups" @saved="saved" />
-    <SshRevokeDialog v-model:open="revokeOpen" :certificate="revoking" @revoked="refreshCertificates()" />
+    <SshHostDialog v-model:open="editOpen" :host="host" :host-groups="hostGroups" @saved="(next) => next && saved(next)" />
 
     <Dialog v-model:open="deleteOpen">
       <DialogContent class="sm:max-w-md">

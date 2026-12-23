@@ -2,7 +2,7 @@
 import { ChevronRightIcon, EllipsisIcon, PlusIcon, Trash2Icon } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 
-import type { Group, SshAccessRule, SshCa, SshHost, SshHostGroup } from '~/types/api'
+import type { Group, SshAccessRule, SshHost, SshHostGroup } from '~/types/api'
 
 /**
  * One host group: who may log in as whom (access), its hosts, join tokens for new hosts, and
@@ -103,7 +103,6 @@ async function loadHosts(more = false) {
 await loadHosts()
 
 // Settings.
-const { data: cas } = await useAsyncData('ssh-host-group-cas', async () => (await rpc('ssh_cas.list', { limit: 200 })).data, { default: () => [] as SshCa[] })
 const form = ref(hostGroupFormFrom(group.value!))
 const errors = ref<Partial<Record<HostGroupField, string>>>({})
 const formError = ref('')
@@ -160,7 +159,6 @@ const remove = useAction(async () => {
             <Badge variant="outline" class="font-mono text-muted-foreground">{{ group.slug }}</Badge>
           </div>
           <div class="flex flex-wrap gap-2">
-            <MetaChip :label="t('sshHostGroups.chips.ca')"><NuxtLink :to="`/ssh/cas/${group.ca.id}`" class="text-primary underline-offset-4 hover:underline">{{ group.ca.name }}</NuxtLink></MetaChip>
             <MetaChip v-if="group.host_patterns.length" :label="t('sshHostGroups.chips.patterns')"><span class="font-mono">{{ group.host_patterns.join(', ') }}</span></MetaChip>
             <MetaChip :label="t('sshHostGroups.chips.hosts')">{{ group.host_count }}</MetaChip>
             <MetaChip :label="t('sshHostGroups.chips.key')">{{ t(`ssh.keyPolicy.short.${group.key_policy}`) }}</MetaChip>
@@ -231,7 +229,7 @@ const remove = useAction(async () => {
             <Alert v-if="formError" class="border-danger/40 bg-danger-soft text-danger">
               <AlertDescription class="text-foreground">{{ formError }}</AlertDescription>
             </Alert>
-            <SshHostGroupForm v-model="form" :cas="cas" mode="edit" :errors="errors" :disabled="!canManage" />
+            <SshHostGroupForm v-model="form" mode="edit" :errors="errors" :disabled="!canManage" />
             <div v-if="canManage" class="sticky bottom-0 z-10 flex flex-wrap justify-end gap-2 border-t bg-background/95 py-3 backdrop-blur supports-[backdrop-filter]:bg-background/80">
               <Button type="button" variant="outline" @click="reset">{{ t('sshHostGroups.detail.reset') }}</Button>
               <Button type="submit" :loading="save.busy">{{ t('common.save') }}</Button>

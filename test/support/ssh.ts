@@ -22,6 +22,7 @@ export function sshWorkdir() {
       if (result.status !== 0) throw new Error(`ssh-keygen failed: ${result.stderr}`)
       return { path, pub: readFileSync(`${path}.pub`, 'utf8').trim() }
     },
+    keyPath: (name: string) => join(dir, name),
     write(name: string, data: string | Uint8Array) {
       const path = join(dir, name)
       writeFileSync(path, data)

@@ -63,6 +63,8 @@ interface AuthFlow {
   state?: string
   /** The setup token the person presented, for the first sign-in on an empty instance. */
   setupToken?: string
+  /** App page a sign-in goes on to. */
+  return_to?: string
   /** Set when the flow re-authenticates a signed-in session instead of signing in. */
   reauth?: {
     session_id: string

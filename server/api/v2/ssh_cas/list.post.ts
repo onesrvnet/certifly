@@ -3,13 +3,13 @@ import { listSshCas } from '@certifly/core/ssh-cas'
 import { presentSshCa } from '@certifly/core/ssh-presenters'
 
 /**
- * List SSH certificate authorities
+ * List the SSH CA keys
  *
- * Every SSH CA alphabetically with its public key and the number of host groups that use it.
- * Every signed-in role may list. Pass `next_cursor` back as `cursor` for the next page.
+ * At most two. The first one has the role `current` and signs; the other is `next` (added to
+ * take over) or `previous` (signed before). Hosts should trust all of them; they can fetch them
+ * from `/api/pki/ssh/ca.pub`. Every signed-in role may list.
  */
-export default defineRpc(z.object(paginationSchema), async (event, body) => {
+export default defineRpc(z.object({}), async (event) => {
   const { actor } = await requireAuth(event)
-  const { rows, next_cursor } = await listSshCas(useContext(), actor, body)
-  return { data: rows.map((row) => presentSshCa(actor, row)), next_cursor }
+  return { data: (await listSshCas(useContext(), actor)).map((row) => presentSshCa(actor, row)) }
 })

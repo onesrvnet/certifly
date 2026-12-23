@@ -1,0 +1,2 @@
+CREATE TYPE "public"."ssh_recording_kind" AS ENUM('shell', 'command', 'sftp', 'port_forwarding');--> statement-breakpoint
+ALTER TABLE "ssh_recordings" ADD COLUMN "kind" "ssh_recording_kind" DEFAULT 'shell' NOT NULL;

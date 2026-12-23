@@ -1,4 +1,4 @@
-# GoReleaser for the certifly CLI. CI runs it on a version tag (v1.2.3); see .github/workflows/cli-release.yml.
+# GoReleaser for the certifly CLI and the SSH gateway. CI runs it on a version tag (v1.2.3); see .github/workflows/cli-release.yml.
 version: 2
 project_name: certifly
 
@@ -14,9 +14,22 @@ builds:
       - -s -w -X github.com/onesrvnet/certifly/cli/internal/app.Version={{ .Version }}
     goos: [linux, darwin, windows]
     goarch: [amd64, arm64]
+  - id: gateway
+    main: ./cmd/certifly-gateway
+    binary: certifly-gateway
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    goos: [linux]
+    goarch: [amd64, arm64]
 
 archives:
-  - name_template: "certifly_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+  - id: certifly
+    ids: [certifly]
+    name_template: "certifly_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     formats: [tar.gz]
     format_overrides:
       - goos: windows
@@ -24,6 +37,12 @@ archives:
     files:
       - src: ../LICENSE
       - src: ../README.md
+  - id: gateway
+    ids: [gateway]
+    name_template: "certifly-gateway_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    formats: [tar.gz]
+    files:
+      - src: ../LICENSE
 
 checksum:
   name_template: checksums.txt

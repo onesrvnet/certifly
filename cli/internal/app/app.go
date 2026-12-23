@@ -4,16 +4,15 @@ package app
 import (
 	"context"
 	"errors"
+	"slices"
 	"sort"
 	"sync"
-	"time"
 
 	"github.com/onesrvnet/certifly/cli/internal/api"
-	"github.com/onesrvnet/certifly/cli/internal/certs"
 	"github.com/onesrvnet/certifly/cli/internal/config"
+	"github.com/onesrvnet/certifly/cli/internal/connect"
+	"github.com/onesrvnet/certifly/cli/internal/keys"
 	"github.com/onesrvnet/certifly/cli/internal/session"
-	"github.com/onesrvnet/certifly/cli/internal/sshagent"
-	"github.com/onesrvnet/certifly/cli/internal/sshconfig"
 )
 
 // Version is set at build time with -ldflags.
@@ -84,111 +83,95 @@ func (a *App) Logout(ctx context.Context) error {
 	return session.Delete(a.Config.Server)
 }
 
-// Agent opens the agent certificates go to: the person's own agent when they use certifly with plain
-// ssh, otherwise the CLI's private one, so plain ssh never sees them.
-func (a *App) Agent() (*sshagent.Agent, error) {
-	if !a.Config.SSHIntegration {
-		return sshagent.OpenPrivate()
-	}
-	return sshagent.Open(a.Config.Agent)
-}
-
-// SetSSHIntegration switches between plain-ssh integration and certifly-only use. It moves nothing by
-// itself: the caller renews the certificates so they land in the right agent; the old agent's copies
-// are removed here.
-func (a *App) SetSSHIntegration(on bool, groups []api.HostGroupAccess) error {
-	old, _ := a.Agent()
-	a.Config.SSHIntegration, a.Config.SSHIntegrationAsked = on, true
-	if old != nil {
-		for _, g := range groups {
-			old.RemoveHostGroup(g.Slug)
-		}
-		old.Close()
-	}
-	if !on {
-		_ = sshconfig.RemoveInclude()
-	}
-	if err := a.Config.Save(); err != nil {
-		return err
-	}
-	return a.WriteSSHConfig(groups)
-}
-
 // Overview is what the TUI and `status` show.
 type Overview struct {
-	Access api.Access
-	Hosts  []api.ReachableHost
-	Loaded []sshagent.Loaded
+	Access   api.Access
+	Hosts    []api.ReachableHost
+	Sessions []api.SSHSession
+	// Registered are the keys certifly knows; Keys the ones on this computer, the best first.
+	Registered keys.Registered
+	Keys       []keys.Key
 }
 
-// Fetch loads access and reachable hosts from the server, and the CLI's certificates in the agent.
+// Group is the person's access to a host group.
+func (o Overview) Group(id string) (api.HostGroupAccess, bool) {
+	for _, g := range o.Access.HostGroups {
+		if g.ID == id {
+			return g, true
+		}
+	}
+	return api.HostGroupAccess{}, false
+}
+
+// recentSessions is how many sessions the TUI lists.
+const recentSessions = 50
+
+// Fetch loads access, reachable hosts, sessions and registered keys from the server.
 func (a *App) Fetch(ctx context.Context) (Overview, error) {
 	if !a.SignedIn() {
 		return Overview{}, ErrNotSignedIn
 	}
 	c := a.Client()
-	access, err := c.Access(ctx)
-	if err != nil {
-		return Overview{}, err
+	var o Overview
+	parts := []func() error{
+		func() (err error) { o.Access, err = c.Access(ctx); return },
+		func() (err error) { o.Hosts, err = c.ReachableHosts(ctx); return },
+		func() (err error) { o.Sessions, err = c.Sessions(ctx, recentSessions); return },
+		func() (err error) { o.Registered, err = keys.Load(ctx, c); return },
 	}
-	hosts, err := c.ReachableHosts(ctx)
-	if err != nil {
-		return Overview{}, err
-	}
-	sort.Slice(hosts, func(i, j int) bool { return hosts[i].Name < hosts[j].Name })
-	ov := Overview{Access: access, Hosts: hosts}
-	if ag, err := a.Agent(); err == nil {
-		ov.Loaded, _ = ag.Certificates()
-		ag.Close()
-	}
-	return ov, nil
-}
-
-// MintOne gets and loads the certificate for one host group.
-func (a *App) MintOne(ctx context.Context, g api.HostGroupAccess) certs.Result {
-	ag, err := a.Agent()
-	if err != nil {
-		return certs.Result{HostGroup: g, Err: err}
-	}
-	defer ag.Close()
-	return certs.Mint(ctx, a.Client(), ag, a.Config, g)
-}
-
-// MintAll gets certificates for the given host groups at once. Callers refresh the SSH files with
-// WriteSSHConfig and the full list of host groups.
-func (a *App) MintAll(ctx context.Context, groups []api.HostGroupAccess) []certs.Result {
-	results := make([]certs.Result, len(groups))
+	errs := make([]error, len(parts))
 	var wg sync.WaitGroup
-	for i, g := range groups {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			results[i] = a.MintOne(ctx, g)
-		}()
+	for i, load := range parts {
+		wg.Go(func() { errs[i] = load() })
 	}
 	wg.Wait()
-	return results
-}
-
-// WriteSSHConfig refreshes the known_hosts and ssh_config files (and the Include if enabled).
-func (a *App) WriteSSHConfig(groups []api.HostGroupAccess) error {
-	ag, err := a.Agent()
-	if err != nil {
-		return err
-	}
-	defer ag.Close()
-	return sshconfig.Apply(groups, ag.Socket, ag.Private, a.Config.SSHIntegration)
-}
-
-// NeedsRenewal reports whether the host group's certificate is missing or ends within a quarter of
-// its usual lifetime.
-func NeedsRenewal(g api.HostGroupAccess, loaded []sshagent.Loaded) bool {
-	for _, l := range loaded {
-		if l.HostGroup != g.Slug {
-			continue
+	for _, err := range errs {
+		if err != nil {
+			return Overview{}, err
 		}
-		left := time.Until(l.ValidBefore)
-		return left < time.Duration(g.DefaultTTLSeconds)*time.Second/4
 	}
-	return true
+	sort.Slice(o.Hosts, func(i, j int) bool { return o.Hosts[i].Name < o.Hosts[j].Name })
+	o.Keys = keys.Local(a.Config, o.Registered)
+	return o, nil
+}
+
+// Login is the login to start with on a host: the last one used there, else the default of its
+// host group, else the first.
+func (a *App) Login(h api.ReachableHost, history History) string {
+	for _, r := range history.Recent {
+		if r.HostID == h.ID && slices.Contains(h.Logins, r.Login) {
+			return r.Login
+		}
+	}
+	if d := a.Config.DefaultLogins[h.HostGroup.Slug]; slices.Contains(h.Logins, d) {
+		return d
+	}
+	if len(h.Logins) > 0 {
+		return h.Logins[0]
+	}
+	return ""
+}
+
+// Target is how to connect to a host with a login, with the best key for its host group.
+func (o Overview) Target(h api.ReachableHost, login string) (connect.Target, keys.Key, error) {
+	g, ok := o.Group(h.HostGroup.ID)
+	if !ok {
+		return connect.Target{}, keys.Key{}, errors.New("you no longer have access to this host")
+	}
+	if g.Gateway == nil {
+		return connect.Target{}, keys.Key{}, connect.ErrNoGateway
+	}
+	key, err := keys.Pick(o.Keys, g.NeedsSK())
+	if err != nil {
+		return connect.Target{}, keys.Key{}, err
+	}
+	return connect.Target{Gateway: g.Gateway, Host: HostName(h), Login: login, Identity: key.Identity}, key, nil
+}
+
+// HostName is the name to show and to connect with.
+func HostName(h api.ReachableHost) string {
+	if len(h.Hostnames) > 0 {
+		return h.Hostnames[0]
+	}
+	return h.Name
 }

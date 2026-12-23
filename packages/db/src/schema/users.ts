@@ -11,7 +11,7 @@ export const users = pgTable(
     /** Stored lowercased; core normalises it before every lookup and write, and the index holds whatever slips past. */
     email: text().notNull(),
     name: text().notNull(),
-    /** The person's SSH username, used in `<host group>:<username>` principals. Set on first use from the email, unique whatever the case. */
+    /** The person's SSH username, the login they get where a rule allows their own. Set on first use from the email, unique whatever the case. */
     username: text(),
     role: userRole().notNull().default('viewer'),
     preferences: jsonb().$type<Record<string, unknown>>().notNull().default({}),

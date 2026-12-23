@@ -2,269 +2,183 @@ package app_test
 
 import (
 	"context"
-	"errors"
-	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/onesrvnet/certifly/cli/internal/app"
-	"github.com/onesrvnet/certifly/cli/internal/certs"
-	"github.com/onesrvnet/certifly/cli/internal/fake"
-	"github.com/onesrvnet/certifly/cli/internal/session"
-	"github.com/onesrvnet/certifly/cli/internal/sshagent"
-	"github.com/onesrvnet/certifly/cli/internal/sshconfig"
 	"golang.org/x/crypto/ssh"
-	"golang.org/x/crypto/ssh/agent"
+
+	"github.com/onesrvnet/certifly/cli/internal/api"
+	"github.com/onesrvnet/certifly/cli/internal/app"
+	"github.com/onesrvnet/certifly/cli/internal/config"
+	"github.com/onesrvnet/certifly/cli/internal/connect"
+	"github.com/onesrvnet/certifly/cli/internal/fake"
+	"github.com/onesrvnet/certifly/cli/internal/keys"
+	"github.com/onesrvnet/certifly/cli/internal/session"
 )
 
-// isolate points the CLI at temporary directories, the session file and an in-process agent.
-func isolate(t *testing.T) (sock string) {
+func isolate(t *testing.T) (home string) {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "cfy")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	t.Setenv("HOME", dir)
-	t.Setenv("CERTIFLY_CONFIG_DIR", filepath.Join(dir, "cfg"))
+	home = t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CERTIFLY_CONFIG_DIR", filepath.Join(home, "cfg"))
 	t.Setenv("CERTIFLY_SESSION_FILE", "1")
+	t.Setenv("CERTIFLY_OPENSSH_DIR", "/usr/bin")
 	t.Setenv("SSH_AUTH_SOCK", "")
-	sock = filepath.Join(dir, "a.sock")
-	ln, err := net.Listen("unix", sock)
-	if err != nil {
+	if err := os.MkdirAll(filepath.Join(home, ".ssh"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	keyring := agent.NewKeyring()
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go agent.ServeAgent(keyring, conn)
-		}
-	}()
-	t.Cleanup(func() { ln.Close() })
-	return sock
+	return home
 }
 
-func TestLoginMintAndSSHConfig(t *testing.T) {
-	sock := isolate(t)
-	srv := fake.New()
-	defer srv.Close()
-
+func signedIn(t *testing.T, srv *fake.Server) *app.App {
+	t.Helper()
 	a, err := app.Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.Config.Agent = sock
-	a.Config.SSHIntegration = true
 	if err := a.SetServer(srv.URL); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-
-	client := a.Client()
-	p, err := session.Start(ctx, client)
+	p, err := session.Start(ctx, a.Client())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.UserCode != "WDJB-MJHT" {
-		t.Fatalf("user code %q", p.UserCode)
-	}
-	s, err := p.Wait(ctx, client)
+	s, err := p.Wait(ctx, a.Client())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := a.SaveSession(s); err != nil {
 		t.Fatal(err)
 	}
+	return a
+}
+
+// skKey is a security key's public half; nothing here signs with it.
+func skKey(t *testing.T) (line, fingerprint string) {
+	t.Helper()
+	blob := ssh.Marshal(struct {
+		Type string
+		Key  []byte
+		App  string
+	}{ssh.KeyAlgoSKED25519, make([]byte, 32), "ssh:certifly"})
+	pub, err := ssh.ParsePublicKey(blob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub))), ssh.FingerprintSHA256(pub)
+}
+
+func TestFetchFindsTheKeyToConnectWith(t *testing.T) {
+	home := isolate(t)
+	srv := fake.New()
+	defer srv.Close()
+	a := signedIn(t, srv)
 	reloaded, _ := app.Load()
 	if !reloaded.SignedIn() || reloaded.Session.User.Username != "flexusma" {
 		t.Fatalf("session not stored: %+v", reloaded.Session)
 	}
 
-	ov, err := a.Fetch(ctx)
-	if err != nil {
-		t.Fatal(err)
+	line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(srv.HostKey.PublicKey())))
+	file := filepath.Join(home, ".ssh", "id_ed25519")
+	for path, data := range map[string]string{file: "private", file + ".pub": line + " me@laptop\n"} {
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if len(ov.Hosts) != 7 || len(ov.Access.HostGroups) != 2 {
-		t.Fatalf("overview: %d hosts, %d groups", len(ov.Hosts), len(ov.Access.HostGroups))
+	fetch := func() app.Overview {
+		ov, err := a.Fetch(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ov
 	}
-	results := a.MintAll(ctx, ov.Access.HostGroups)
-	if err := a.WriteSSHConfig(ov.Access.HostGroups); err != nil {
-		t.Fatal(err)
+	ov := fetch()
+	if len(ov.Hosts) != 7 || len(ov.Sessions) != 2 || len(ov.Keys) != 1 || ov.Keys[0].Label() != "~/.ssh/id_ed25519" {
+		t.Fatalf("overview: %d hosts, %d sessions, keys %+v", len(ov.Hosts), len(ov.Sessions), ov.Keys)
 	}
-	byGroup := map[string]certs.Result{}
-	for _, r := range results {
-		byGroup[r.HostGroup.Slug] = r
+	host := func(slug string) api.ReachableHost {
+		for _, h := range ov.Hosts {
+			if h.HostGroup.Slug == slug {
+				return h
+			}
+		}
+		t.Fatal(slug)
+		return api.ReachableHost{}
 	}
-	if r := byGroup["staging"]; r.Err != nil || r.UsesSK || len(r.Principals) != 2 || r.Principals[0] != "staging:deploy" {
-		t.Fatalf("staging: %+v", r)
-	}
-	if r := byGroup["prod"]; !errors.Is(r.Err, certs.ErrNoSecurityKey) || !r.UsesSK {
-		t.Fatalf("prod should need a YubiKey key: %+v", r)
-	}
-
-	// The certificate sits in the agent with the CLI's comment, for the certificate's lifetime.
-	ov, _ = a.Fetch(ctx)
-	if len(ov.Loaded) != 1 || ov.Loaded[0].HostGroup != "staging" || time.Until(ov.Loaded[0].ValidBefore) < 7*time.Hour {
-		t.Fatalf("loaded: %+v", ov.Loaded)
-	}
-	if app.NeedsRenewal(ov.Access.HostGroups[1], ov.Loaded) {
-		t.Fatal("a fresh certificate should not need renewal")
-	}
-	// Renewing replaces the old certificate instead of piling up.
-	a.MintAll(ctx, ov.Access.HostGroups[1:])
-	ov, _ = a.Fetch(ctx)
-	if len(ov.Loaded) != 1 {
-		t.Fatalf("after renewal: %d certificates", len(ov.Loaded))
+	if _, _, err := ov.Target(host("staging"), "deploy"); err != keys.ErrNoKey {
+		t.Fatalf("an unregistered key: %v", err)
 	}
 
-	known, err := os.ReadFile(sshconfig.KnownHostsPath())
-	if err != nil {
-		t.Fatal(err)
+	// Registered in the browser: staging takes it, prod still wants a YubiKey.
+	now := time.Now()
+	srv.UserKeys = []api.UserKey{{ID: "k", Name: "Old", Fingerprint: ssh.FingerprintSHA256(srv.HostKey.PublicKey()), RevokedAt: &now}}
+	if ov = fetch(); ov.Keys[0].Registered {
+		t.Fatal("a revoked key counts as registered")
 	}
-	if !strings.Contains(string(known), "@cert-authority *.prod.corp,*.staging.corp ssh-ed25519 ") {
-		t.Fatalf("known_hosts:\n%s", known)
+	srv.UserKeys[0].RevokedAt = nil
+	ov = fetch()
+	target, key, err := ov.Target(host("staging"), "deploy")
+	if err != nil || target.Identity != file || key.Label() != "Old" || target.Host != "db-01.staging.corp" {
+		t.Fatalf("target %+v, key %+v: %v", target, key, err)
 	}
-	if !sshconfig.Included() {
-		t.Fatal("with plain-ssh integration on, ~/.ssh/config includes certifly's file")
+	if _, _, err := ov.Target(host("prod"), "root"); err != keys.ErrNeedsYubi {
+		t.Fatalf("prod: %v", err)
 	}
 
-	if err := a.Logout(ctx); err != nil {
-		t.Fatal(err)
+	// A registered YubiKey goes first everywhere.
+	sk, fingerprint := skKey(t)
+	a.Config.SKKey = filepath.Join(config.Dir(), "id_ed25519_sk")
+	for path, data := range map[string]string{a.Config.SKKey: "handle", a.Config.SKKey + ".pub": sk + "\n"} {
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	reloaded, _ = app.Load()
-	if reloaded.SignedIn() {
-		t.Fatal("still signed in after logout")
+	srv.Registered[fingerprint] = true
+	ov = fetch()
+	for _, slug := range []string{"prod", "staging"} {
+		if target, _, err := ov.Target(host(slug), "root"); err != nil || target.Identity != a.Config.SKKey {
+			t.Fatalf("%s: %+v %v", slug, target, err)
+		}
+	}
+	ov.Access.HostGroups[0].Gateway = nil
+	if _, _, err := ov.Target(host("prod"), "root"); err != connect.ErrNoGateway {
+		t.Fatalf("no gateway: %v", err)
 	}
 }
 
-func TestDeniedLogin(t *testing.T) {
+func TestHistoryAndLogin(t *testing.T) {
 	isolate(t)
-	srv := fake.New()
-	defer srv.Close()
-	srv.Deny = true
 	a, _ := app.Load()
-	_ = a.SetServer(srv.URL)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	p, err := session.Start(ctx, a.Client())
-	if err != nil {
+	h := api.ReachableHost{ID: "1", HostGroup: api.HostGroupRef{Slug: "prod"}, Logins: []string{"ops", "root", "me"}}
+	var history app.History
+	if got := a.Login(h, history); got != "ops" {
+		t.Fatalf("first login: %s", got)
+	}
+	a.Config.DefaultLogins = map[string]string{"prod": "root"}
+	if got := a.Login(h, history); got != "root" {
+		t.Fatalf("default login: %s", got)
+	}
+	history.Visited("1", "me", time.Now())
+	history.Visited("2", "x", time.Now())
+	history.Visited("1", "me", time.Now())
+	if !history.ToggleFavourite("2") || len(history.Recent) != 2 || history.Recent[0].HostID != "1" {
+		t.Fatalf("history: %+v", history)
+	}
+	if err := history.Save(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.Wait(ctx, a.Client()); !errors.Is(err, session.ErrDenied) {
-		t.Fatalf("want denied, got %v", err)
+	history = app.LoadHistory()
+	if got := a.Login(h, history); got != "me" || !history.IsFavourite("2") {
+		t.Fatalf("after loading: %s %+v", got, history)
 	}
-}
-
-func TestSSHIntegrationInclude(t *testing.T) {
-	isolate(t)
-	home := os.Getenv("HOME")
-	_ = os.MkdirAll(filepath.Join(home, ".ssh"), 0o700)
-	_ = os.WriteFile(filepath.Join(home, ".ssh", "config"), []byte("Host old\n  User me\n"), 0o600)
-	pub, _, _ := ed25519Key()
-	groups := fake.New().Groups
-	groups[0].CA.PublicKey = pub
-	if err := sshconfig.Apply(groups, "/tmp/sock", true, true); err != nil {
-		t.Fatal(err)
-	}
-	data, _ := os.ReadFile(filepath.Join(home, ".ssh", "config"))
-	if !strings.HasPrefix(string(data), "Include ") || !strings.Contains(string(data), "Host old") {
-		t.Fatalf("config:\n%s", data)
-	}
-	// Applying twice keeps one Include; removing restores the file.
-	_ = sshconfig.Apply(groups, "/tmp/sock", true, true)
-	data, _ = os.ReadFile(filepath.Join(home, ".ssh", "config"))
-	if strings.Count(string(data), "Include ") != 1 {
-		t.Fatalf("Include twice:\n%s", data)
-	}
-	if err := sshconfig.RemoveInclude(); err != nil {
-		t.Fatal(err)
-	}
-	data, _ = os.ReadFile(filepath.Join(home, ".ssh", "config"))
-	if string(data) != "Host old\n  User me\n" {
-		t.Fatalf("after removal:\n%q", data)
-	}
-	cfg, _ := os.ReadFile(sshconfig.ConfigPath())
-	if !strings.Contains(string(cfg), "IdentityAgent /tmp/sock") {
-		t.Fatalf("ssh_config:\n%s", cfg)
-	}
-}
-
-func ed25519Key() (string, ssh.Signer, error) {
-	srv := fake.New()
-	defer srv.Close()
-	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(srv.CA.PublicKey()))), srv.CA, nil
-}
-
-// Without plain-ssh integration, certificates go to certifly's own agent and ~/.ssh stays untouched.
-func TestCertifiedOnlyUsesPrivateAgent(t *testing.T) {
-	if _, err := exec.LookPath("ssh-agent"); err != nil {
-		t.Skip("ssh-agent not installed")
-	}
-	userSock := isolate(t)
-	t.Setenv("SSH_AUTH_SOCK", userSock)
-	srv := fake.New()
-	defer srv.Close()
-	a, _ := app.Load()
-	if a.Config.SSHIntegration {
-		t.Fatal("plain-ssh integration must be off by default")
-	}
-	_ = a.SetServer(srv.URL)
-	t.Cleanup(func() { _ = exec.Command("pkill", "-f", "ssh-agent -a "+sshagent.PrivateSocket()).Run() })
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	p, _ := session.Start(ctx, a.Client())
-	s, err := p.Wait(ctx, a.Client())
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = a.SaveSession(s)
-	ov, _ := a.Fetch(ctx)
-	a.MintAll(ctx, ov.Access.HostGroups)
-	_ = a.WriteSSHConfig(ov.Access.HostGroups)
-
-	ag, err := a.Agent()
-	if err != nil || ag.Socket != sshagent.PrivateSocket() || !ag.Private {
-		t.Fatalf("agent: %+v %v", ag, err)
-	}
-	if loaded, _ := ag.Certificates(); len(loaded) != 1 {
-		t.Fatalf("private agent holds %d certificates", len(loaded))
-	}
-	ag.Close()
-	user, _ := sshagent.Open(userSock)
-	if loaded, _ := user.Certificates(); len(loaded) != 0 {
-		t.Fatalf("the person's own agent got %d certificates", len(loaded))
-	}
-	if sshconfig.Included() {
-		t.Fatal("~/.ssh/config must stay untouched")
-	}
-	cfg, _ := os.ReadFile(sshconfig.ConfigPath())
-	if !strings.Contains(string(cfg), "IdentityAgent "+sshagent.PrivateSocket()) {
-		t.Fatalf("certifly's own ssh_config should point to its agent:\n%s", cfg)
-	}
-
-	// Switching on moves the certificates to the person's agent.
-	a.Config.Agent = userSock
-	if err := a.SetSSHIntegration(true, ov.Access.HostGroups); err != nil {
-		t.Fatal(err)
-	}
-	a.MintAll(ctx, ov.Access.HostGroups)
-	if loaded, _ := user.Certificates(); len(loaded) != 1 {
-		t.Fatalf("after switching on, own agent has %d", len(loaded))
-	}
-	private, _ := sshagent.OpenPrivate()
-	if loaded, _ := private.Certificates(); len(loaded) != 0 {
-		t.Fatalf("after switching on, private agent still has %d", len(loaded))
-	}
-	if !sshconfig.Included() {
-		t.Fatal("switching on adds the Include")
+	// A login that was taken away is not offered.
+	h.Logins = []string{"ops"}
+	if got := a.Login(h, history); got != "ops" {
+		t.Fatalf("lost login: %s", got)
 	}
 }

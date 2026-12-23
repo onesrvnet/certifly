@@ -3,6 +3,8 @@ import type { EncryptedKeyRecord, GeneratedKey, KeyAlgorithm, Signer } from '@ce
 import { eq } from 'drizzle-orm'
 import { recordEvent, systemEvent, withTransaction } from './audit'
 import type { Context } from './context'
+import { sshCaKeyBinding, sshCaKeyRecord } from './ssh-cas'
+import { rewrapSshRecordings } from './ssh-recordings'
 
 export type CaKeyRow = typeof schema.caKeys.$inferSelect
 
@@ -53,29 +55,53 @@ export function caSigner(ctx: Context, row: CaKeyRow): Signer {
   return ctx.keys.signer(keyRecord(row), caKeyBinding(row.ca_id, row.id), row.algorithm as KeyAlgorithm)
 }
 
+/** The columns a re-wrap changes. */
+const wrapping = (key: Pick<EncryptedKeyRecord, 'kek_id' | 'wrapped_dek' | 'dek_iv' | 'dek_tag'>) => ({ kek_id: key.kek_id, wrapped_dek: key.wrapped_dek, dek_iv: key.dek_iv, dek_tag: key.dek_tag })
+
 /**
- * Re-wrap every CA key whose DEK is still wrapped under an older master key, so that
- * `CERTIFLY_MASTER_KEY_PREVIOUS` can be dropped afterwards. Only the wrapped DEK changes; the
- * key ciphertext stays as it is. Safe to run again: rows already current are skipped.
+ * Re-wrap everything whose key is still wrapped under an older master key (X.509 and SSH CA
+ * keys, session recordings), so that `CERTIFLY_MASTER_KEY_PREVIOUS` can be dropped afterwards.
+ * Only the wrapped DEK changes; what it encrypts stays as it is. Safe to run again: rows
+ * already current are skipped.
  */
 export async function rewrapCaKeys(ctx: Context): Promise<{ rewrapped: number }> {
+  return { rewrapped: (await rewrapX509Keys(ctx)) + (await rewrapSshKeys(ctx)) + (await rewrapSshRecordings(ctx)) }
+}
+
+async function rewrapX509Keys(ctx: Context): Promise<number> {
   const keys = ctx.keys
-  if (!keys.needsRewrap || !keys.rewrap) return { rewrapped: 0 }
-  const rows = await ctx.db.select().from(schema.caKeys)
+  if (!keys.needsRewrap || !keys.rewrap) return 0
+  const t = schema.caKeys
   let rewrapped = 0
-  for (const candidate of rows) {
+  for (const candidate of await ctx.db.select().from(t)) {
     if (!(await keys.needsRewrap(keyRecord(candidate)))) continue
     await withTransaction(ctx, async (tx) => {
-      const [row] = await tx.select().from(schema.caKeys).where(eq(schema.caKeys.id, candidate.id)).for('update')
+      const [row] = await tx.select().from(t).where(eq(t.id, candidate.id)).for('update')
       if (!row || !(await keys.needsRewrap!(keyRecord(row)))) return
       const next = await keys.rewrap!(keyRecord(row), caKeyBinding(row.ca_id, row.id))
-      await tx
-        .update(schema.caKeys)
-        .set({ kek_id: next.kek_id, wrapped_dek: next.wrapped_dek, dek_iv: next.dek_iv, dek_tag: next.dek_tag })
-        .where(eq(schema.caKeys.id, row.id))
+      await tx.update(t).set(wrapping(next)).where(eq(t.id, row.id))
       await recordEvent(ctx, systemEvent('ca_keys.rewrap', { type: 'ca_key', id: row.id }, { ca_id: row.ca_id, kek_id: next.kek_id }), tx)
       rewrapped++
     })
   }
-  return { rewrapped }
+  return rewrapped
+}
+
+async function rewrapSshKeys(ctx: Context): Promise<number> {
+  const keys = ctx.keys
+  if (!keys.needsRewrap || !keys.rewrap) return 0
+  const t = schema.sshCaKeys
+  let rewrapped = 0
+  for (const candidate of await ctx.db.select().from(t)) {
+    if (!(await keys.needsRewrap(sshCaKeyRecord(candidate)))) continue
+    await withTransaction(ctx, async (tx) => {
+      const [row] = await tx.select().from(t).where(eq(t.id, candidate.id)).for('update')
+      if (!row || !(await keys.needsRewrap!(sshCaKeyRecord(row)))) return
+      const next = await keys.rewrap!(sshCaKeyRecord(row), sshCaKeyBinding(row.ssh_ca_id, row.id))
+      await tx.update(t).set(wrapping(next)).where(eq(t.id, row.id))
+      await recordEvent(ctx, systemEvent('ca_keys.rewrap', { type: 'ssh_ca_key', id: row.id }, { ssh_ca_id: row.ssh_ca_id, kek_id: next.kek_id }), tx)
+      rewrapped++
+    })
+  }
+  return rewrapped
 }

@@ -11,7 +11,7 @@ import { presentEvent } from '@certifly/core/presenters'
 export default defineRpc(
   z.object({
     actor_id: z.uuid().optional(),
-    actor_type: z.enum(['user', 'api_key', 'acme', 'est', 'system']).optional(),
+    actor_type: z.enum(['user', 'api_key', 'acme', 'est', 'system', 'cli', 'ssh_host', 'ssh_gateway']).optional(),
     name: z.string().max(100).optional(),
     subject_type: z.string().max(50).optional(),
     subject_id: z.uuid().optional(),

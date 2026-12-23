@@ -174,6 +174,6 @@ describe('roles', async () => {
     expect((await admin.rpc('users.update', { id: secondId, deactivated: false })).status).toBe(200)
     expect((await new Client().rpcWithKey(secret, 'sessions.get')).status).toBe(401)
     const [event] = (await admin.rpc('events.list', { name: 'users.deactivate' })).body.data
-    expect(event.data).toEqual({ api_keys_deleted: 1, invites_deleted: 1, ssh_certificates_revoked: 0 })
+    expect(event.data).toEqual({ api_keys_deleted: 1, invites_deleted: 1 })
   })
 })

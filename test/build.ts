@@ -30,6 +30,8 @@ export async function buildServer() {
   const saved = { DATABASE_URL: process.env.DATABASE_URL, POSTGRES_URL: process.env.POSTGRES_URL, POSTGRESQL_URL: process.env.POSTGRESQL_URL }
   for (const key of Object.keys(saved)) delete process.env[key]
   const { buildNuxt, loadNuxt } = await import('nuxt/kit')
+  // The build redirects the output of this process and leaves it so, which would hide vitest's results.
+  const output = { stdout: process.stdout.write, stderr: process.stderr.write, console: { ...console } }
   const nuxt = await loadNuxt({
     cwd: rootDir,
     dev: false,
@@ -46,6 +48,9 @@ export async function buildServer() {
     await buildNuxt(nuxt)
   } finally {
     await nuxt.close()
+    process.stdout.write = output.stdout
+    process.stderr.write = output.stderr
+    Object.assign(console, output.console)
     for (const [key, value] of Object.entries(saved)) if (value !== undefined) process.env[key] = value
   }
 }

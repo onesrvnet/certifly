@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { KEY_ALGORITHMS, KeyvaultError, LocalKeyProvider, hashFor, kekId, loadKeyvaultConfig, parseMasterKey, type EncryptedKeyRecord } from '../src/index'
+import { CHUNK_OVERHEAD, DataVault, KEY_ALGORITHMS, KeyvaultError, LocalKeyProvider, hashFor, kekId, loadKeyvaultConfig, parseMasterKey, type EncryptedKeyRecord } from '../src/index'
 
 const SESSION_SECRET = 'a-session-secret-that-is-long-enough-1234'
 const KEK_A = 'a'.repeat(64)
@@ -188,5 +188,38 @@ describe('signing', () => {
   it('has no way to export a private key', () => {
     const names = Object.getOwnPropertyNames(LocalKeyProvider.prototype)
     expect(names.filter((n) => /export|private|pkcs8/i.test(n) && n !== 'importPkcs8')).toEqual([])
+  })
+})
+
+describe('data keys', () => {
+  const vault = async (master_key = KEK_A, previous_master_keys?: string) => new DataVault(await loadKeyvaultConfig({ master_key, previous_master_keys, session_secret: SESSION_SECRET }))
+  const text = new TextEncoder().encode('what the terminal showed')
+
+  it('opens a chunk only with its own key, binding and position', async () => {
+    const v = await vault()
+    const key = await v.createKey('recording:1')
+    const sealed = await v.sealChunk(key, 'recording:1', 0, text)
+    expect(sealed.byteLength).toBe(text.byteLength + CHUNK_OVERHEAD)
+    expect(await v.openChunk(key, 'recording:1', 0, sealed)).toEqual(text)
+    expect(await v.sealChunk(key, 'recording:1', 0, text)).not.toEqual(sealed)
+    await expectCode(v.openChunk(key, 'recording:1', 1, sealed), 'decrypt_failed')
+    await expectCode(v.openChunk(key, 'recording:2', 0, sealed), 'decrypt_failed')
+    await expectCode(v.openChunk(await v.createKey('recording:1'), 'recording:1', 0, sealed), 'decrypt_failed')
+    await expectCode(v.openChunk(key, 'recording:1', 0, flip(sealed)), 'decrypt_failed')
+    await expectCode(v.openChunk(key, 'recording:1', 0, sealed.slice(0, 5)), 'invalid_record')
+    await expectCode(v.sealChunk(key, 'recording:1', -1, text), 'invalid_binding')
+  })
+
+  it('survives a change of the master key', async () => {
+    const old = await vault()
+    const key = await old.createKey('recording:1')
+    const sealed = await old.sealChunk(key, 'recording:1', 3, text)
+    const both = await vault(KEK_B, KEK_A)
+    expect(both.needsRewrap(key)).toBe(true)
+    const next = await both.rewrap(key, 'recording:1')
+    const only = await vault(KEK_B)
+    expect(only.needsRewrap(next)).toBe(false)
+    expect(await only.openChunk(next, 'recording:1', 3, sealed)).toEqual(text)
+    await expectCode(only.openChunk(key, 'recording:1', 3, sealed), 'unknown_kek')
   })
 })

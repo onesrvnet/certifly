@@ -4,7 +4,7 @@ import { ListFilterIcon, PlusIcon, SearchIcon, ServerIcon, XIcon } from '@lucide
 
 import type { SshHost, SshHostGroup } from '~/types/api'
 
-/** The registry of SSH hosts with the state of their certificates, filtered by search and host group. */
+/** The registry of SSH hosts filtered by search and host group. */
 definePageMeta({ titleKey: 'nav.sshHosts', requires: ['instance', 'read_ssh_hosts'] })
 
 const { t } = useI18n()

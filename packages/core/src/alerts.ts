@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto'
 import { type AlertChannelConfig, type AlertRuleFilter, type Executor, schema } from '@certifly/db'
-import { and, eq, gt, inArray, isNull, lte, ne, notExists, type SQL, sql } from 'drizzle-orm'
+import { and, eq, gt, inArray, isNull, lte, ne, type SQL, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import { type EventRow, eventFor, recordEvent, withTransaction } from './audit'
 import { assertStepUp } from './auth/sessions'
@@ -19,7 +19,7 @@ export type AlertChannelKind = AlertChannelRow['kind']
 
 export const ALERT_EVENTS = schema.alertEvent.enumValues
 /** Events about a certificate or CA running out; they take warning thresholds in days. */
-const EXPIRY_EVENTS: readonly AlertEvent[] = ['expiring', 'ca_expiring', 'ssh_host_expiring']
+const EXPIRY_EVENTS: readonly AlertEvent[] = ['expiring', 'ca_expiring']
 /** Events about leaf certificates, which template filters apply to. */
 const CERTIFICATE_EVENTS: readonly AlertEvent[] = ['expiring', 'issued', 'revoked']
 
@@ -263,8 +263,7 @@ async function checkRule(db: Executor, input: AlertRuleInput) {
     }
   }
   const filter: AlertRuleFilter = {
-    // SSH host warnings take no filters; the CA list names X.509 CAs.
-    ca_ids: input.event === 'ssh_host_expiring' ? [] : checkIds(input.ca_ids, 'CAs'),
+    ca_ids: checkIds(input.ca_ids, 'CAs'),
     template_ids: certificates ? checkIds(input.template_ids, 'templates') : [],
     // Only expiry warnings concern imported certificates: certifly neither issues nor revokes them.
     include_imported: input.event === 'expiring' ? (input.include_imported ?? false) : false,
@@ -453,16 +452,6 @@ function certificateFacts(ctx: Context, row: CertificateFactRow): CertificateFac
   }
 }
 
-/** What an SSH host certificate alert says about the host. */
-export interface SshHostFacts {
-  id: string | null
-  name: string
-  hostnames: string[]
-  serial: string
-  not_after: string
-  url: string | null
-}
-
 function caFacts(ctx: Context, ca: { id: string; name: string; slug: string; not_after: Date | null }): CaFacts {
   return { id: ca.id, name: ca.name, slug: ca.slug, not_after: ca.not_after?.toISOString() ?? null, url: `${ctx.base_url}/certificate-authorities/${ca.id}` }
 }
@@ -478,7 +467,6 @@ export function describeAlert(delivery: Pick<AlertDeliveryRow, 'event' | 'test' 
   const p = delivery.payload as {
     certificate?: CertificateFacts
     certificate_authority?: CaFacts
-    ssh_host?: SshHostFacts
     days_left?: number
     reason?: string
     error?: string
@@ -503,14 +491,6 @@ export function describeAlert(delivery: Pick<AlertDeliveryRow, 'event' | 'test' 
       return { subject: `CA ${ca!.name} revoked`, lines: [`CA: ${ca!.name}`, `Reason: ${p.reason ?? 'unspecified'}`], url: ca!.url }
     case 'ca_expiring':
       return { subject: `CA ${ca!.name} expires ${inDays(p.days_left ?? 0)}`, lines: [`CA: ${ca!.name}`, `Expires: ${ca!.not_after}`], url: ca!.url }
-    case 'ssh_host_expiring': {
-      const host = p.ssh_host!
-      return {
-        subject: `SSH host certificate of ${host.name} expires ${inDays(p.days_left ?? 0)}`,
-        lines: [`Host: ${host.name}`, `Host names: ${host.hostnames.join(', ')}`, `Serial: ${host.serial}`, `Expires: ${host.not_after}`],
-        url: host.url ?? undefined,
-      }
-    }
     case 'crl_failed':
       return { subject: `The CRL of CA ${ca!.name} could not be published`, lines: [`CA: ${ca!.name}`, `Error: ${p.error ?? 'unknown'}`], url: ca!.url }
     default:
@@ -634,7 +614,7 @@ export function thresholdFor(thresholds: readonly number[], not_after: Date, now
  * scan runs, and a certificate that crosses the next threshold gets the next one.
  */
 export async function scanExpiryAlerts(ctx: Context, now = new Date()): Promise<{ queued: number }> {
-  const rules = await enabledRules(ctx.db, ['expiring', 'ca_expiring', 'ssh_host_expiring'])
+  const rules = await enabledRules(ctx.db, ['expiring', 'ca_expiring'])
   const horizon = (event: AlertEvent) => Math.max(0, ...rules.filter((r) => r.event === event).flatMap((r) => r.days_before))
   const planned: PlannedAlert[] = []
   const daysLeft = (not_after: Date) => Math.max(0, Math.ceil((not_after.getTime() - now.getTime()) / DAY_MS))
@@ -677,47 +657,6 @@ export async function scanExpiryAlerts(ctx: Context, now = new Date()): Promise<
           subject_id: ca.id,
           key: `ca_expiring:ca_certificate:${ca.active_cert_id}:${threshold}d`,
           payload: { certificate_authority: caFacts(ctx, ca), days_left: daysLeft(ca.not_after!), threshold_days: threshold },
-        })
-      }
-    }
-  }
-  const sshDays = horizon('ssh_host_expiring')
-  if (sshDays > 0) {
-    // A certificate that a newer one for the same key has replaced needs no warning.
-    const c = schema.sshCertificates
-    const newer = alias(schema.sshCertificates, 'newer_ssh_certificates')
-    const rows = await ctx.db
-      .select({ cert: c, host: { id: schema.sshHosts.id, name: schema.sshHosts.name, hostnames: schema.sshHosts.hostnames } })
-      .from(c)
-      .innerJoin(schema.sshHosts, eq(schema.sshHosts.id, c.host_id))
-      .where(
-        and(
-          eq(c.kind, 'host'),
-          isNull(c.revoked_at),
-          gt(c.valid_before, now),
-          lte(c.valid_before, new Date(now.getTime() + sshDays * DAY_MS)),
-          notExists(
-            ctx.db
-              .select({ one: sql`1` })
-              .from(newer)
-              .where(and(eq(newer.host_id, c.host_id), eq(newer.fingerprint, c.fingerprint), isNull(newer.revoked_at), gt(newer.valid_before, c.valid_before))),
-          ),
-        ),
-      )
-    for (const rule of rules.filter((r) => r.event === 'ssh_host_expiring')) {
-      for (const { cert, host } of rows) {
-        const threshold = thresholdFor(rule.days_before, cert.valid_before, now)
-        if (threshold === null) continue
-        planned.push({
-          rule,
-          subject_type: 'ssh_certificate',
-          subject_id: cert.id,
-          key: `ssh_host_expiring:ssh_certificate:${cert.id}:${threshold}d`,
-          payload: {
-            ssh_host: { id: host.id, name: host.name, hostnames: host.hostnames, serial: cert.serial.toString(), not_after: cert.valid_before.toISOString(), url: `${ctx.base_url}/ssh/hosts/${host.id}` } satisfies SshHostFacts,
-            days_left: daysLeft(cert.valid_before),
-            threshold_days: threshold,
-          },
         })
       }
     }

@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { type Executor, schema } from '@certifly/db'
 import { PkiError, verifyFidoAttestation } from '@certifly/pki'
-import { and, asc, count, desc, eq, gt, isNull, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, isNull, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import { eventFor, recordEvent, withTransaction } from './audit'
 import { assertStepUp } from './auth/sessions'
@@ -9,7 +9,7 @@ import { userCode } from './cli-auth'
 import type { Context } from './context'
 import { AppError, AuthorizationError, ConflictError, NotFoundError, ValidationError } from './errors'
 import { type Actor, authorize, sshSecurityKeyPolicy } from './policies'
-import { parseSubmittedKey, plainKeyLine, revokeSshCertificatesIn } from './ssh-certificates'
+import { parseSubmittedKey, plainKeyLine } from './ssh-keys'
 import { stripControlCharacters } from './text'
 
 /*
@@ -26,8 +26,6 @@ export type SshSecurityKeyRow = typeof schema.sshSecurityKeys.$inferSelect
 export type SshSecurityKeyEnrollmentRow = typeof schema.sshSecurityKeyEnrollments.$inferSelect
 export type SshSecurityKeyListRow = SshSecurityKeyRow & {
   revoked_by: { id: string; name: string } | null
-  /** Certificates for this key that are still valid. */
-  active_certificates: number
 }
 
 const keySubject = (id: string) => ({ type: 'ssh_security_key', id })
@@ -78,7 +76,7 @@ const expired = () => new NotFoundError('This registration has expired or does n
 
 async function assertNotRegistered(db: Executor, fingerprint: string) {
   const [taken] = await db.select({ id: schema.sshSecurityKeys.id }).from(schema.sshSecurityKeys).where(eq(schema.sshSecurityKeys.fingerprint, fingerprint))
-  if (taken) throw new ConflictError('This security key is already registered, or was revoked. Create a new key on the YubiKey.', 'ssh_key_already_registered')
+  if (taken) throw new ConflictError('This security key is already registered. If it was revoked, restore it or create a new key on the YubiKey.', 'ssh_key_already_registered')
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -223,7 +221,7 @@ async function decide(ctx: Context, actor: Actor, id: string, status: 'approved'
       })
       .onConflictDoNothing({ target: schema.sshSecurityKeys.fingerprint })
       .returning()
-    if (!key) throw new ConflictError('This security key is already registered, or was revoked. Create a new key on the YubiKey.', 'ssh_key_already_registered')
+    if (!key) throw new ConflictError('This security key is already registered. If it was revoked, restore it or create a new key on the YubiKey.', 'ssh_key_already_registered')
     const [updated] = await tx.update(e).set({ status, ssh_security_key_id: key.id }).where(eq(e.id, id)).returning()
     await recordEvent(
       ctx,
@@ -246,23 +244,14 @@ export async function listSshSecurityKeys(ctx: Context, actor: Actor, input: { u
   if (user_id !== actor.id && !sshSecurityKeyPolicy.can(actor, 'read', { user_id })) throw new NotFoundError('User not found')
   authorize(sshSecurityKeyPolicy, actor, 'read', { user_id })
   const k = schema.sshSecurityKeys
-  const c = schema.sshCertificates
   const revoker = alias(schema.users, 'revoker')
-  const [rows, certs] = await Promise.all([
-    ctx.db
-      .select({ key: k, revoked_by: { id: revoker.id, name: revoker.name } })
-      .from(k)
-      .leftJoin(revoker, eq(revoker.id, k.revoked_by_user_id))
-      .where(eq(k.user_id, user_id))
-      .orderBy(sql`${k.revoked_at} is not null`, desc(k.created_at), asc(k.id)),
-    ctx.db
-      .select({ fingerprint: c.fingerprint, n: count() })
-      .from(c)
-      .where(and(eq(c.kind, 'user'), eq(c.user_id, user_id), isNull(c.revoked_at), gt(c.valid_before, new Date())))
-      .groupBy(c.fingerprint),
-  ])
-  const active = new Map(certs.map((r) => [r.fingerprint, r.n]))
-  return rows.map((r) => ({ ...r.key, revoked_by: r.revoked_by?.id ? r.revoked_by : null, active_certificates: r.key.revoked_at ? 0 : (active.get(r.key.fingerprint) ?? 0) }))
+  const rows = await ctx.db
+    .select({ key: k, revoked_by: { id: revoker.id, name: revoker.name } })
+    .from(k)
+    .leftJoin(revoker, eq(revoker.id, k.revoked_by_user_id))
+    .where(eq(k.user_id, user_id))
+    .orderBy(sql`${k.revoked_at} is not null`, desc(k.created_at), asc(k.id))
+  return rows.map((r) => ({ ...r.key, revoked_by: r.revoked_by?.id ? r.revoked_by : null }))
 }
 
 async function findReadable(db: Executor, actor: Actor, id: string): Promise<SshSecurityKeyRow> {
@@ -272,17 +261,8 @@ async function findReadable(db: Executor, actor: Actor, id: string): Promise<Ssh
 }
 
 async function withDetails(db: Executor, key: SshSecurityKeyRow): Promise<SshSecurityKeyListRow> {
-  const c = schema.sshCertificates
-  const [[revoker], [certs]] = await Promise.all([
-    key.revoked_by_user_id ? db.select({ id: schema.users.id, name: schema.users.name }).from(schema.users).where(eq(schema.users.id, key.revoked_by_user_id)) : Promise.resolve([]),
-    key.revoked_at
-      ? Promise.resolve([{ n: 0 }])
-      : db
-          .select({ n: count() })
-          .from(c)
-          .where(and(eq(c.kind, 'user'), eq(c.user_id, key.user_id), eq(c.fingerprint, key.fingerprint), isNull(c.revoked_at), gt(c.valid_before, new Date()))),
-  ])
-  return { ...key, revoked_by: revoker ?? null, active_certificates: certs?.n ?? 0 }
+  const [revoker] = key.revoked_by_user_id ? await db.select({ id: schema.users.id, name: schema.users.name }).from(schema.users).where(eq(schema.users.id, key.revoked_by_user_id)) : []
+  return { ...key, revoked_by: revoker ?? null }
 }
 
 export async function renameSshSecurityKey(ctx: Context, actor: Actor, id: string, name: string): Promise<SshSecurityKeyListRow> {
@@ -296,9 +276,8 @@ export async function renameSshSecurityKey(ctx: Context, actor: Actor, id: strin
 }
 
 /**
- * Revoke a security key: it is never signed again, and every valid certificate for it goes on
- * its CA's revocation list in the same transaction. People revoke their own, admins anyone's;
- * both need a fresh confirmation.
+ * Revoke a security key: the gateway refuses it from now on and ends the sessions it opened at
+ * its next sync. People revoke their own, admins anyone's; both need a fresh confirmation.
  */
 export async function revokeSshSecurityKey(ctx: Context, actor: Actor, id: string): Promise<SshSecurityKeyListRow> {
   const key = await findReadable(ctx.db, actor, id)
@@ -311,14 +290,24 @@ export async function revokeSshSecurityKey(ctx: Context, actor: Actor, id: strin
     if (row.revoked_at) return row
     const now = new Date()
     const [revoked] = await tx.update(k).set({ revoked_at: now, revoked_by_user_id: actor.id, updated_at: now }).where(eq(k.id, id)).returning()
-    const c = schema.sshCertificates
-    const certs = await tx
-      .select({ id: c.id })
-      .from(c)
-      .where(and(eq(c.kind, 'user'), eq(c.user_id, row.user_id), eq(c.fingerprint, row.fingerprint), isNull(c.revoked_at), gt(c.valid_before, now)))
-    const done = await revokeSshCertificatesIn(ctx, tx, actor, certs.map((r) => r.id), 'unspecified')
-    await recordEvent(ctx, eventFor(actor, 'ssh_security_keys.revoke', keySubject(id), { user_id: row.user_id, fingerprint: row.fingerprint, certificates: done.length }), tx)
+    await recordEvent(ctx, eventFor(actor, 'ssh_security_keys.revoke', keySubject(id), { user_id: row.user_id, fingerprint: row.fingerprint }), tx)
     return revoked!
   })
   return withDetails(ctx.db, updated)
+}
+
+/** Accept a revoked security key again. */
+export async function restoreSshSecurityKey(ctx: Context, actor: Actor, id: string): Promise<SshSecurityKeyListRow> {
+  const k = schema.sshSecurityKeys
+  const restored = await withTransaction(ctx, async (tx) => {
+    const [key] = await tx.select().from(k).where(eq(k.id, id)).for('update')
+    if (!key || !sshSecurityKeyPolicy.can(actor, 'read', key)) throw new NotFoundError('Security key not found')
+    if (!key.revoked_at) return key
+    authorize(sshSecurityKeyPolicy, actor, 'restore', key)
+    assertStepUp(actor)
+    const [row] = await tx.update(k).set({ revoked_at: null, revoked_by_user_id: null, updated_at: new Date() }).where(eq(k.id, id)).returning()
+    await recordEvent(ctx, eventFor(actor, 'ssh_security_keys.restore', keySubject(id), { user_id: key.user_id, fingerprint: key.fingerprint }), tx)
+    return row!
+  })
+  return withDetails(ctx.db, restored)
 }

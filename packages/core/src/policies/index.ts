@@ -50,7 +50,7 @@ export const userPolicy = new PolicySet<Actor, UserSubject, 'read' | 'update' | 
 /** Who may list every account, not only their own. */
 export const peoplePolicy = new PolicySet<Actor, undefined, 'list' | 'search'>({
   list: isAdmin,
-  /** Operators look people up by name to sign SSH certificates for them: active people, with name, email and username only. */
+  /** Operators look people up by name: active people, with name, email and username only. */
   search: (actor) => hasRole(actor, 'operator') && actor.kind !== 'cli',
 })
 
@@ -166,8 +166,8 @@ export const alertPolicy = new PolicySet<Actor, undefined, 'read' | 'manage' | '
 })
 
 /**
- * SSH certificate authorities: every role reads them (their public key is public anyway).
- * Creating, importing, changing and deleting one is for admins in an interactive session; core
+ * The SSH CA's keys: every role reads them (the public keys are public anyway). Adding,
+ * importing, switching to and deleting one is for admins in an interactive session; core
  * also requires a recent re-authentication for creating and importing. API keys and
  * command-line sessions never qualify.
  */
@@ -212,37 +212,63 @@ export const sshHostPolicy = new PolicySet<Actor, undefined, 'read' | 'manage'>(
   manage: (actor) => hasRole(actor, 'operator') && actor.kind !== 'cli',
 })
 
-interface SshCertificateSubject {
-  user_id: string | null
-  kind?: 'user' | 'host'
-}
-
-/**
- * SSH certificates. Everyone reads and revokes their own user certificates; operators and
- * admins read and revoke every user certificate and every host certificate. Signing for
- * someone else is for admins in an interactive session (core also requires a recent
- * re-authentication): the certificate lets them log in as that person. What it may contain is
- * decided by the target's access rules, in core.
- */
-export const sshCertificatePolicy = new PolicySet<Actor, SshCertificateSubject | undefined, 'read' | 'revoke' | 'sign_for_others'>({
-  read: (actor, cert) => !cert || (cert.kind === 'user' && cert.user_id === actor.id) || hasRole(actor, 'operator'),
-  revoke: (actor, cert) => (cert?.kind === 'user' && cert.user_id === actor.id) || hasRole(actor, 'operator'),
-  sign_for_others: canRunCaLifecycle,
-})
-
 interface SshSecurityKeySubject {
   user_id: string
+  revoked_by_user_id?: string | null
 }
+
+/** Undo a revocation: admins any, people only one they made themselves, so an admin's stands. */
+const canRestoreKey = (actor: Actor, key: SshSecurityKeySubject) => actor.kind === 'session' && (isAdmin(actor) || (key.user_id === actor.id && key.revoked_by_user_id === actor.id))
 
 /**
  * Registered security keys. People read, rename and revoke their own; admins read and revoke
  * anyone's. API keys do none of it, so a leaked key cannot unregister a YubiKey or learn which
  * ones exist. Registering is not here: only the person's own browser session approves a key.
  */
-export const sshSecurityKeyPolicy = new PolicySet<Actor, SshSecurityKeySubject, 'read' | 'update' | 'revoke'>({
-  read: (actor, key) => actor.kind !== 'api_key' && (key.user_id === actor.id || isAdmin(actor)),
+export const sshSecurityKeyPolicy = new PolicySet<Actor, SshSecurityKeySubject, 'read' | 'update' | 'revoke' | 'restore'>({
+  restore: canRestoreKey,
+  read: (actor, key) => actor.kind !== 'api_key' && (key.user_id === actor.id || (isAdmin(actor) && actor.kind === 'session')),
   update: (actor, key) => actor.kind !== 'api_key' && key.user_id === actor.id,
   revoke: (actor, key) => actor.kind !== 'api_key' && (key.user_id === actor.id || isAdmin(actor)),
+})
+
+/**
+ * Ordinary SSH keys for signing in to gateways: as for security keys, people manage their own,
+ * admins read and revoke anyone's, and API keys and command-line sessions add none.
+ */
+export const sshUserKeyPolicy = new PolicySet<Actor, SshSecurityKeySubject, 'read' | 'create' | 'revoke' | 'restore'>({
+  restore: canRestoreKey,
+  read: (actor, key) => actor.kind !== 'api_key' && (key.user_id === actor.id || (isAdmin(actor) && actor.kind === 'session')),
+  create: (actor, key) => actor.kind === 'session' && key.user_id === actor.id,
+  revoke: (actor, key) => actor.kind !== 'api_key' && (key.user_id === actor.id || isAdmin(actor)),
+})
+
+/**
+ * SSH gateways: every SSH session runs through one, so only admins in an interactive session
+ * change them; core also requires a recent re-authentication. Operators read them.
+ */
+export const sshGatewayPolicy = new PolicySet<Actor, undefined, 'read' | 'manage'>({
+  read: (actor) => hasRole(actor, 'operator') && actor.kind !== 'cli',
+  manage: canRunCaLifecycle,
+})
+
+/**
+ * SSH sessions: people see and end their own, admins everyone's, except from the command line,
+ * which is for one's own. Ending one is an emergency brake, so it needs no re-authentication and
+ * works with an API key. Approving is not here: only the person's own browser session does that.
+ */
+export const sshSessionPolicy = new PolicySet<Actor, { user_id: string | null }, 'read' | 'end'>({
+  read: (actor, session) => session.user_id === actor.id || (isAdmin(actor) && actor.kind !== 'cli'),
+  end: (actor, session) => session.user_id === actor.id || (isAdmin(actor) && actor.kind !== 'cli'),
+})
+
+/**
+ * Session recordings can show anything a person saw on a server, so only admins watch or delete
+ * them, in the browser. API keys never qualify.
+ */
+export const sshRecordingPolicy = new PolicySet<Actor, undefined, 'read' | 'delete'>({
+  read: canRunCaLifecycle,
+  delete: canRunCaLifecycle,
 })
 
 /** Throw a 403 unless the policy allows the action. */

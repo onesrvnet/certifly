@@ -1,13 +1,13 @@
 import { type Executor, schema } from '@certifly/db'
-import { isValidDomainPattern, isValidSourceAddressList, matchesDomainPattern, SSH_USER_EXTENSIONS } from '@certifly/pki'
-import { and, count, eq } from 'drizzle-orm'
+import { isValidDomainPattern, isValidSourceAddressList, matchesDomainPattern } from '@certifly/pki'
+import { count, eq } from 'drizzle-orm'
 import { eventFor, recordEvent, withTransaction } from './audit'
 import { assertStepUp } from './auth/sessions'
 import type { Context } from './context'
 import { byName, type CursorInput, keyset, paged } from './cursor'
 import { ConflictError, isUniqueViolation, NotFoundError, ValidationError } from './errors'
 import { type Actor, authorize, sshHostGroupPolicy } from './policies'
-import { checkSlug } from './ssh-cas'
+import { checkSlug, ensureSshCa } from './ssh-cas'
 import { hasControlCharacters } from './text'
 
 export type SshHostGroupRow = typeof schema.sshHostGroups.$inferSelect
@@ -15,18 +15,12 @@ export type SshKeyPolicy = SshHostGroupRow['key_policy']
 
 export const SSH_KEY_POLICIES = schema.sshKeyPolicy.enumValues
 
-const HOUR = 3600
-const DAY = 24 * HOUR
 export const SSH_LIMITS = {
-  /** User certificate lifetimes, in seconds. */
-  user_ttl_min: 5 * 60,
-  user_ttl_default: 8 * HOUR,
-  user_ttl_max_default: 24 * HOUR,
-  user_ttl_max_cap: 7 * DAY,
-  host_ttl_min: HOUR,
-  host_ttl_default: 90 * DAY,
-  host_ttl_cap: 365 * DAY,
+  /** How long an approval may cover new sessions, in seconds. */
+  approval_ttl_cap: 24 * 3600,
 }
+/** What a session through the gateway can be allowed; the gateway handles nothing else. */
+export const SSH_SESSION_EXTENSIONS = ['permit-pty', 'permit-port-forwarding'] as const
 const DEFAULT_EXTENSIONS = ['permit-pty']
 const MAX_PATTERNS = 100
 
@@ -36,15 +30,16 @@ export interface SshHostGroupInput {
   name: string
   slug: string
   description?: string
-  ssh_ca_id: string
   host_patterns?: string[]
-  user_ttl_default_seconds?: number
-  user_ttl_max_seconds?: number
   user_extensions?: string[]
   force_command?: string | null
   source_address?: string[]
   key_policy?: SshKeyPolicy
-  host_ttl_seconds?: number
+  /** The gateway these hosts are reached through; null for none. */
+  gateway_id?: string | null
+  /** 0 asks for approval for every session. */
+  approval_ttl_seconds?: number
+  record_sessions?: boolean
 }
 
 function seconds(value: number | undefined, fallback: number, min: number, max: number, field: string): number {
@@ -67,24 +62,15 @@ export function matchesHostPatterns(name: string, patterns: readonly string[]): 
   return patterns.some((p) => matchesDomainPattern(lower, p))
 }
 
-type Settings = Partial<Pick<typeof schema.sshHostGroups.$inferInsert, 'host_patterns' | 'user_ttl_default_seconds' | 'user_ttl_max_seconds' | 'user_extensions' | 'force_command' | 'source_address' | 'key_policy' | 'host_ttl_seconds'>>
+type Settings = Partial<Pick<typeof schema.sshHostGroups.$inferInsert, 'host_patterns' | 'user_extensions' | 'force_command' | 'source_address' | 'key_policy' | 'gateway_id' | 'approval_ttl_seconds' | 'record_sessions'>>
 
 function checkSettings(input: Partial<SshHostGroupInput>, current?: SshHostGroupRow): Settings {
   const out: Settings = {}
   if (input.host_patterns !== undefined) out.host_patterns = checkPatterns(input.host_patterns)
-  const defaultTtl = input.user_ttl_default_seconds ?? current?.user_ttl_default_seconds
-  const maxTtl = input.user_ttl_max_seconds ?? current?.user_ttl_max_seconds
-  if (!current || input.user_ttl_default_seconds !== undefined || input.user_ttl_max_seconds !== undefined) {
-    const max = seconds(maxTtl, SSH_LIMITS.user_ttl_max_default, SSH_LIMITS.user_ttl_min, SSH_LIMITS.user_ttl_max_cap, 'user_ttl_max_seconds')
-    const def = seconds(defaultTtl, Math.min(SSH_LIMITS.user_ttl_default, max), SSH_LIMITS.user_ttl_min, SSH_LIMITS.user_ttl_max_cap, 'user_ttl_default_seconds')
-    if (def > max) throw new ValidationError('The default lifetime cannot be longer than the maximum', 'invalid_ttl')
-    out.user_ttl_default_seconds = def
-    out.user_ttl_max_seconds = max
-  }
   if (input.user_extensions !== undefined || !current) {
     const extensions = [...new Set(input.user_extensions ?? DEFAULT_EXTENSIONS)]
-    const bad = extensions.find((e) => !(SSH_USER_EXTENSIONS as readonly string[]).includes(e))
-    if (bad) throw new ValidationError(`Unknown extension: ${String(bad).slice(0, 64)}. Use ${SSH_USER_EXTENSIONS.join(', ')}`, 'invalid_extension')
+    const bad = extensions.find((e) => !(SSH_SESSION_EXTENSIONS as readonly string[]).includes(e))
+    if (bad) throw new ValidationError(`Unknown extension: ${String(bad).slice(0, 64)}. Use ${SSH_SESSION_EXTENSIONS.join(', ')}`, 'invalid_extension')
     out.user_extensions = extensions.sort()
   }
   if (input.force_command !== undefined) {
@@ -101,18 +87,24 @@ function checkSettings(input: Partial<SshHostGroupInput>, current?: SshHostGroup
     if (!SSH_KEY_POLICIES.includes(input.key_policy)) throw new ValidationError(`The key policy must be one of ${SSH_KEY_POLICIES.join(', ')}`, 'invalid_key_policy')
     out.key_policy = input.key_policy
   }
-  if (input.host_ttl_seconds !== undefined || !current) {
-    out.host_ttl_seconds = seconds(input.host_ttl_seconds, SSH_LIMITS.host_ttl_default, SSH_LIMITS.host_ttl_min, SSH_LIMITS.host_ttl_cap, 'host_ttl_seconds')
-  }
+  if (input.gateway_id !== undefined) out.gateway_id = input.gateway_id
+  if (input.approval_ttl_seconds !== undefined) out.approval_ttl_seconds = seconds(input.approval_ttl_seconds, 0, 0, SSH_LIMITS.approval_ttl_cap, 'approval_ttl_seconds')
+  if (input.record_sessions !== undefined) out.record_sessions = input.record_sessions
   return out
 }
 
-/** The name goes into the ssh config the CLI writes, so it must stay on one line. */
+/** The name is shown in terminals, so it must stay on one line. */
 function checkGroupName(value: unknown): string {
   const name = String(value ?? '').trim()
   if (!name || name.length > 100) throw new ValidationError('The name must be 1 to 100 characters')
   if (hasControlCharacters(name)) throw new ValidationError('The name may not contain line breaks or control characters')
   return name
+}
+
+async function assertGateway(db: Executor, gateway_id: string | null | undefined) {
+  if (!gateway_id) return
+  const [row] = await db.select({ id: schema.sshGateways.id }).from(schema.sshGateways).where(eq(schema.sshGateways.id, gateway_id)).for('key share')
+  if (!row) throw new NotFoundError('Gateway not found')
 }
 
 function slugTaken(error: unknown): never {
@@ -128,13 +120,13 @@ export async function createSshHostGroup(ctx: Context, actor: Actor, input: SshH
   const settings = checkSettings(input)
   try {
     return await withTransaction(ctx, async (tx) => {
-      const [ca] = await tx.select({ id: schema.sshCas.id }).from(schema.sshCas).where(eq(schema.sshCas.id, input.ssh_ca_id))
-      if (!ca) throw new NotFoundError('SSH certificate authority not found')
+      await ensureSshCa(ctx, tx, actor)
+      await assertGateway(tx, settings.gateway_id)
       const [row] = await tx
         .insert(schema.sshHostGroups)
-        .values({ slug, name, description: String(input.description ?? '').trim().slice(0, 1000), ssh_ca_id: input.ssh_ca_id, ...(settings as Required<Settings>) })
+        .values({ slug, name, description: String(input.description ?? '').trim().slice(0, 1000), ...(settings as Required<Settings>) })
         .returning()
-      await recordEvent(ctx, eventFor(actor, 'ssh_host_groups.create', subjectOf(row!.id), { slug, ssh_ca_id: input.ssh_ca_id }), tx)
+      await recordEvent(ctx, eventFor(actor, 'ssh_host_groups.create', subjectOf(row!.id), { slug }), tx)
       return row!
     })
   } catch (error) {
@@ -142,21 +134,27 @@ export async function createSshHostGroup(ctx: Context, actor: Actor, input: SshH
   }
 }
 
-/** The slug and the CA of a host group never change: principals and trust depend on them. */
-export async function updateSshHostGroup(ctx: Context, actor: Actor, id: string, input: Partial<Omit<SshHostGroupInput, 'slug' | 'ssh_ca_id'>>): Promise<SshHostGroupRow> {
+/** The slug of a host group never changes: people's settings refer to it. */
+export async function updateSshHostGroup(ctx: Context, actor: Actor, id: string, input: Partial<Omit<SshHostGroupInput, 'slug'>>): Promise<SshHostGroupRow> {
   authorize(sshHostGroupPolicy, actor, 'manage', undefined)
   assertStepUp(actor)
   return withTransaction(ctx, async (tx) => {
     const [current] = await tx.select().from(schema.sshHostGroups).where(eq(schema.sshHostGroups.id, id)).for('update')
     if (!current) throw new NotFoundError('Host group not found')
     const set: Partial<typeof schema.sshHostGroups.$inferInsert> = checkSettings(input, current)
+    await assertGateway(tx, set.gateway_id)
     if (input.name !== undefined) {
       set.name = checkGroupName(input.name)
     }
     if (input.description !== undefined) set.description = String(input.description).trim().slice(0, 1000)
     if (!Object.keys(set).length) return current
     const [row] = await tx.update(schema.sshHostGroups).set(set).where(eq(schema.sshHostGroups.id, id)).returning()
-    await recordEvent(ctx, eventFor(actor, 'ssh_host_groups.update', subjectOf(id), { fields: Object.keys(set) }), tx)
+    await recordEvent(ctx, eventFor(actor, 'ssh_host_groups.update', subjectOf(id), {
+      fields: Object.keys(set),
+      // These weaken or strengthen what happens in every session, so the log says to what.
+      ...(set.record_sessions !== undefined && { record_sessions: set.record_sessions }),
+      ...(set.approval_ttl_seconds !== undefined && { approval_ttl_seconds: set.approval_ttl_seconds }),
+    }), tx)
     return row!
   })
 }
@@ -180,28 +178,26 @@ export async function loadSshHostGroup(db: Executor, id: string): Promise<SshHos
   return row
 }
 
-export type SshHostGroupListRow = SshHostGroupRow & { ca: { id: string; slug: string; name: string }; host_count: number; rule_count: number }
+export type SshHostGroupListRow = SshHostGroupRow & { host_count: number; rule_count: number }
 
 async function withDetails(db: Executor, rows: SshHostGroupRow[]): Promise<SshHostGroupListRow[]> {
   if (!rows.length) return []
-  const cas = await db.select({ id: schema.sshCas.id, slug: schema.sshCas.slug, name: schema.sshCas.name }).from(schema.sshCas)
   const hosts = await db.select({ id: schema.sshHosts.host_group_id, n: count() }).from(schema.sshHosts).groupBy(schema.sshHosts.host_group_id)
   const rules = await db.select({ id: schema.sshAccessRules.host_group_id, n: count() }).from(schema.sshAccessRules).groupBy(schema.sshAccessRules.host_group_id)
   return rows.map((row) => ({
     ...row,
-    ca: cas.find((c) => c.id === row.ssh_ca_id)!,
     host_count: hosts.find((h) => h.id === row.id)?.n ?? 0,
     rule_count: rules.find((r) => r.id === row.id)?.n ?? 0,
   }))
 }
 
-export async function listSshHostGroups(ctx: Context, actor: Actor, input: CursorInput & { ssh_ca_id?: string }) {
+export async function listSshHostGroups(ctx: Context, actor: Actor, input: CursorInput) {
   authorize(sshHostGroupPolicy, actor, 'read', undefined)
   const page = keyset(byName(schema.sshHostGroups.name, schema.sshHostGroups.id), input)
   const rows = await ctx.db
     .select({ cursor_keys: page.keys, group: schema.sshHostGroups })
     .from(schema.sshHostGroups)
-    .where(input.ssh_ca_id ? and(eq(schema.sshHostGroups.ssh_ca_id, input.ssh_ca_id), page.where) : page.where)
+    .where(page.where)
     .orderBy(...page.orderBy)
     .limit(page.limit)
   const result = paged(rows, input.limit)

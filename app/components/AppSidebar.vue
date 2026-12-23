@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { BellIcon, FileBadgeIcon, FileCogIcon, HistoryIcon, HomeIcon, KeyRoundIcon, KeySquareIcon, LandmarkIcon, PackageIcon, ServerCogIcon, ServerIcon, SettingsIcon, ShieldCheckIcon } from '@lucide/vue'
+import { BellIcon, FileBadgeIcon, FileCogIcon, HistoryIcon, HomeIcon, KeyRoundIcon, LandmarkIcon, PackageIcon, ServerCogIcon, ServerIcon, SettingsIcon, SquareTerminalIcon, WaypointsIcon } from '@lucide/vue'
 import type { Component } from 'vue'
 
 import { useSidebar } from '~/components/ui/sidebar'
@@ -36,10 +36,10 @@ const groups = computed<{ key: string; label?: string; items: NavItem[] }[]>(() 
       label: t('nav.groupSsh'),
       items: shown([
         { to: '/ssh/access', label: t('nav.sshAccess'), icon: KeyRoundIcon },
+        { to: '/ssh/sessions', label: t('nav.sshSessions'), icon: SquareTerminalIcon },
         auth.can('instance', 'read_ssh_host_groups') && { to: '/ssh/host-groups', label: t('nav.sshHostGroups'), icon: ServerCogIcon },
         auth.can('instance', 'read_ssh_hosts') && { to: '/ssh/hosts', label: t('nav.sshHosts'), icon: ServerIcon },
-        auth.can('instance', 'read_ssh_certificates') && { to: '/ssh/certificates', label: t('nav.sshCertificates'), icon: ShieldCheckIcon },
-        auth.can('instance', 'read_ssh_cas') && { to: '/ssh/cas', label: t('nav.sshCas'), icon: KeySquareIcon },
+        auth.can('instance', 'read_ssh_gateways') && { to: '/ssh/gateways', label: t('nav.sshGateways'), icon: WaypointsIcon },
       ]),
     },
     {

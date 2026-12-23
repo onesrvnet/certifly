@@ -1,8 +1,9 @@
 import type { Database } from '@certifly/db'
-import type { EncryptedKeyRecord, KeyProvider } from '@certifly/keyvault'
+import type { DataVault, EncryptedKeyRecord, KeyProvider } from '@certifly/keyvault'
 import type { EmitEvent } from './audit'
 import type { EnqueueJob } from './jobs'
 import type { Mailer } from './mailer'
+import type { RecordingStore } from './recording-store'
 
 /** Dependencies shared by all domain operations. */
 export interface Context {
@@ -20,6 +21,9 @@ export interface Context {
   setup_token?: string | null
   /** Holds and signs with CA private keys; core never sees key bytes. */
   keys: CaKeyProvider
+  /** Encrypts what is too large for the database, such as session recordings. */
+  data_vault: DataVaultHandle
+  recordings: RecordingStore
   /**
    * Origin of the public CRL and CA certificate URLs (`PKI_BASE_URL`, else `URL`), no trailing
    * slash. These URLs get embedded in certificates, so it must stay stable.
@@ -28,6 +32,9 @@ export interface Context {
   /** Where ACME challenges are validated; ports 80 and 443 when left out. */
   acme?: { http01_port: number; tlsalpn01_port: number }
 }
+
+/** What core uses of the keyvault's `DataVault`. */
+export type DataVaultHandle = { [K in 'createKey' | 'sealChunk' | 'openChunk' | 'rewrap']: DataVault[K] } & { needsRewrap(key: Parameters<DataVault['needsRewrap']>[0]): boolean | Promise<boolean> }
 
 /**
  * A key provider that can also move records to the current master key, as `LocalKeyProvider`

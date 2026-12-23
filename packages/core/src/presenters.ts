@@ -8,7 +8,7 @@ import { type Actor, apiKeyPolicy, auditPolicy, caPolicy, invitePolicy, peoplePo
 import type { UserRow } from './users'
 import type { schema } from '@certifly/db'
 import { type CertificateDetail, type CertificateGroup, type CertificateListRow, effectiveStatus, type IssueResult } from './certificates'
-import { alertPolicy, certificatePolicy, sshAccessPolicy, sshCaPolicy, sshCertificatePolicy, sshHostGroupPolicy, sshHostPolicy, sshJoinTokenPolicy, tagPolicy, templatePolicy, trustBundlePolicy } from './policies'
+import { alertPolicy, certificatePolicy, sshAccessPolicy, sshCaPolicy, sshHostGroupPolicy, sshGatewayPolicy, sshHostPolicy, sshRecordingPolicy, sshSessionPolicy, sshJoinTokenPolicy, tagPolicy, templatePolicy, trustBundlePolicy } from './policies'
 import type { AcmeEabKeyRow } from './acme'
 import type { EstCredentialRow } from './est'
 import type { TagListRow, TagSummary } from './tags'
@@ -160,10 +160,12 @@ export function presentInstance(actor: Actor) {
       manage_groups: sshAccessPolicy.can(actor, 'manage', undefined),
       read_ssh_hosts: sshHostPolicy.can(actor, 'read', undefined),
       manage_ssh_hosts: sshHostPolicy.can(actor, 'manage', undefined),
+      read_ssh_gateways: sshGatewayPolicy.can(actor, 'read', undefined),
+      manage_ssh_gateways: sshGatewayPolicy.can(actor, 'manage', undefined),
+      read_all_ssh_sessions: sshSessionPolicy.can(actor, 'read', { user_id: null }),
+      read_ssh_recordings: sshRecordingPolicy.can(actor, 'read', undefined),
       read_ssh_join_tokens: sshJoinTokenPolicy.can(actor, 'read', undefined),
       create_ssh_join_token: sshJoinTokenPolicy.can(actor, 'create', undefined),
-      read_ssh_certificates: sshCertificatePolicy.can(actor, 'read', undefined),
-      sign_ssh_for_others: sshCertificatePolicy.can(actor, 'sign_for_others', undefined),
     },
   }
 }

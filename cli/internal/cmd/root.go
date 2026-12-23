@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -18,16 +20,20 @@ import (
 
 	"github.com/onesrvnet/certifly/cli/internal/api"
 	"github.com/onesrvnet/certifly/cli/internal/app"
-	"github.com/onesrvnet/certifly/cli/internal/certs"
 	"github.com/onesrvnet/certifly/cli/internal/config"
+	"github.com/onesrvnet/certifly/cli/internal/keys"
+	"github.com/onesrvnet/certifly/cli/internal/legacy"
 	"github.com/onesrvnet/certifly/cli/internal/session"
-	"github.com/onesrvnet/certifly/cli/internal/sshconfig"
 	"github.com/onesrvnet/certifly/cli/internal/tui"
 )
 
 // Execute runs the command line.
 func Execute() int {
 	if err := root().Execute(); err != nil {
+		var code exitCode
+		if errors.As(err, &code) {
+			return int(code)
+		}
 		fmt.Fprintln(os.Stderr, "certifly:", err)
 		return 1
 	}
@@ -45,8 +51,8 @@ func ctx() (context.Context, context.CancelFunc) {
 func root() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:           "certifly",
-		Short:         "SSH access with short-lived certificates from certifly",
-		Long:          "certifly signs you in with your browser (passkey, YubiKey or OIDC), loads short-lived SSH certificates into ssh-agent, and lets you pick a host to connect to.\n\nRun it without arguments for the interactive TUI.",
+		Short:         "SSH access through a certifly gateway",
+		Long:          "certifly signs you in with your browser (passkey, YubiKey or OIDC), lets you pick a host and connects you to it through its gateway.\n\nRun it without arguments for the interactive TUI.",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Version:       app.Version,
@@ -57,8 +63,8 @@ func root() *cobra.Command {
 			return runTUI()
 		},
 	}
-	cmd.PersistentFlags().BoolVar(&insecureHTTP, "insecure-http", false, "allow a plain-http server (the session token, CA keys and KRL travel unprotected)")
-	cmd.AddCommand(loginCmd(), logoutCmd(), renewCmd(), statusCmd(), lsCmd(), sshCmd(), configCmd(), yubikeyCmd(), hostCmd(), updateCmd())
+	cmd.PersistentFlags().BoolVar(&insecureHTTP, "insecure-http", false, "allow a plain-http server (the session token travels unprotected)")
+	cmd.AddCommand(loginCmd(), logoutCmd(), statusCmd(), lsCmd(), sshCmd(), configCmd(), yubikeyCmd(), updateCmd())
 	return cmd
 }
 
@@ -71,6 +77,7 @@ func loadApp() (*app.App, error) {
 		return nil, err
 	}
 	a.InsecureHTTP = insecureHTTP
+	legacy.CleanUp()
 	return a, nil
 }
 
@@ -88,7 +95,7 @@ func loginCmd() *cobra.Command {
 	var plain bool
 	cmd := &cobra.Command{
 		Use:   "login",
-		Short: "Sign in with your browser and load certificates for every host group you can reach",
+		Short: "Sign in with your browser",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			a, err := loadApp()
 			if err != nil {
@@ -142,72 +149,22 @@ func plainLogin(a *app.App) error {
 		return err
 	}
 	fmt.Printf("✓ Signed in as %s (%s); session kept in the %s for 12 h\n", s.User.Name, s.User.Email, where)
-	return mintAndReport(c, a)
-}
-
-func mintAndReport(c context.Context, a *app.App) error {
-	access, err := a.Client().Access(c)
+	ov, err := a.Fetch(c)
 	if err != nil {
 		return err
 	}
-	if len(access.HostGroups) == 0 {
-		fmt.Println("You have no SSH access yet. Ask an admin to add you to a group.")
-		return nil
-	}
-	failed := 0
-	results := a.MintAll(c, access.HostGroups)
-	if err := a.WriteSSHConfig(access.HostGroups); err != nil {
-		fmt.Println("! could not write the SSH files:", err)
-	}
-	for _, r := range results {
-		if r.Err != nil {
-			failed++
-			fmt.Printf("✗ %-12s %v\n", r.HostGroup.Slug, r.Err)
-			continue
-		}
-		key := ""
-		if r.UsesSK {
-			key = "  (YubiKey)"
-		}
-		fmt.Printf("✓ %-12s %-8s %s%s\n", r.HostGroup.Slug, time.Until(r.ValidBefore).Round(time.Minute), strings.Join(trimGroup(r.Principals), ", "), key)
-	}
-	if failed > 0 {
-		return fmt.Errorf("%d host group(s) without a certificate", failed)
+	if key, err := keys.Pick(ov.Keys, false); err != nil {
+		fmt.Printf("! %v. Add one at %s/ssh/access\n", err, a.Config.Server)
+	} else {
+		fmt.Printf("✓ SSH key: %s\n", key.Label())
 	}
 	return nil
-}
-
-func trimGroup(principals []string) []string {
-	out := make([]string, len(principals))
-	for i, p := range principals {
-		out[i] = api.PrincipalLogin(p)
-	}
-	return out
-}
-
-func renewCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "renew",
-		Short: "Get fresh certificates for every host group, without signing in again",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			a, err := loadApp()
-			if err != nil {
-				return err
-			}
-			if !a.SignedIn() {
-				return app.ErrNotSignedIn
-			}
-			c, cancel := ctx()
-			defer cancel()
-			return mintAndReport(c, a)
-		},
-	}
 }
 
 func logoutCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "logout",
-		Short: "Sign out; certificates already in ssh-agent keep working until they expire",
+		Short: "Sign out; open SSH sessions keep running",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			a, err := loadApp()
 			if err != nil {
@@ -228,45 +185,66 @@ func statusCmd() *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "status",
-		Short: "Show the session and the certificate per host group",
+		Short: "Show who is signed in, the SSH key in use and running sessions",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			a, err := loadApp()
+			a, ov, err := fetch()
 			if err != nil {
 				return err
 			}
-			if !a.SignedIn() {
-				return app.ErrNotSignedIn
+			running := []api.SSHSession{}
+			for _, s := range ov.Sessions {
+				if s.Status == "active" {
+					running = append(running, s)
+				}
 			}
-			c, cancel := ctx()
-			defer cancel()
-			ov, err := a.Fetch(c)
-			if err != nil {
-				return err
-			}
+			key, keyErr := keys.Pick(ov.Keys, false)
 			if asJSON {
-				return json.NewEncoder(os.Stdout).Encode(map[string]any{"server": a.Config.Server, "user": a.Session.User, "session_expires_at": a.Session.ExpiresAt, "host_groups": ov.Access.HostGroups, "loaded": ov.Loaded})
+				out := map[string]any{"server": a.Config.Server, "user": a.Session.User, "session_expires_at": a.Session.ExpiresAt, "host_groups": ov.Access.HostGroups, "ssh_sessions": running, "ssh_key": nil}
+				if keyErr == nil {
+					out["ssh_key"] = map[string]any{"name": key.Name, "fingerprint": key.Fingerprint, "security_key": key.SK}
+				}
+				return json.NewEncoder(os.Stdout).Encode(out)
 			}
-			fmt.Printf("%s as %s, session ends in %s\n\n", a.Config.Server, a.Session.User.Email, time.Until(a.Session.ExpiresAt).Round(time.Minute))
+			fmt.Printf("%s as %s, signed in for another %s\n", a.Config.Server, a.Session.User.Email, time.Until(a.Session.ExpiresAt).Round(time.Minute))
+			if keyErr != nil {
+				fmt.Printf("SSH key: %v\n", keyErr)
+			} else {
+				fmt.Printf("SSH key: %s\n", key.Label())
+			}
+			if len(running) == 0 {
+				fmt.Println("No running sessions")
+				return nil
+			}
+			fmt.Println()
 			w := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-			fmt.Fprintln(w, "HOST GROUP\tLEFT\tKEY\tLOGINS")
-			for _, g := range ov.Access.HostGroups {
-				left := "none"
-				for _, l := range ov.Loaded {
-					if l.HostGroup == g.Slug {
-						left = time.Until(l.ValidBefore).Round(time.Minute).String()
-					}
+			fmt.Fprintln(w, "HOST\tLOGIN\tRUNNING FOR\tFROM")
+			for _, s := range running {
+				since := s.CreatedAt
+				if s.StartedAt != nil {
+					since = *s.StartedAt
 				}
-				key := "throwaway"
-				if certs.UsesSK(a.Config, g) {
-					key = "YubiKey"
-				}
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", g.Slug, left, key, strings.Join(g.Logins, ", "))
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", s.Host.Name, s.Login, time.Since(since).Round(time.Minute), s.SourceIP)
 			}
 			return w.Flush()
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print JSON")
 	return cmd
+}
+
+// fetch loads the app and everything it shows from the server.
+func fetch() (*app.App, app.Overview, error) {
+	a, err := loadApp()
+	if err != nil {
+		return nil, app.Overview{}, err
+	}
+	if !a.SignedIn() {
+		return nil, app.Overview{}, app.ErrNotSignedIn
+	}
+	c, cancel := ctx()
+	defer cancel()
+	ov, err := a.Fetch(c)
+	return a, ov, err
 }
 
 func lsCmd() *cobra.Command {
@@ -322,79 +300,56 @@ func sshCmd() *cobra.Command {
 	var login string
 	cmd := &cobra.Command{
 		Use:   "ssh <host> [-- command]",
-		Short: "Connect to a host, renewing its host group's certificate first if needed",
+		Short: "Connect to a host through its gateway",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			a, err := loadApp()
+			a, ov, err := fetch()
 			if err != nil {
 				return err
 			}
-			if !a.SignedIn() {
-				return app.ErrNotSignedIn
+			i := slices.IndexFunc(ov.Hosts, func(h api.ReachableHost) bool { return h.Name == args[0] || slices.Contains(h.Hostnames, args[0]) })
+			if i < 0 {
+				return fmt.Errorf("%s is not among the hosts you can reach (see `certifly ls`)", args[0])
 			}
-			c, cancel := ctx()
-			defer cancel()
-			ov, err := a.Fetch(c)
-			if err != nil {
-				return err
-			}
-			target := args[0]
-			var host *api.ReachableHost
-			for i, h := range ov.Hosts {
-				if h.Name == target || contains(h.Hostnames, target) {
-					host = &ov.Hosts[i]
-				}
-			}
-			if host == nil {
-				return fmt.Errorf("%s is not among the hosts you can reach (see `certifly ls`)", target)
-			}
+			host, history := ov.Hosts[i], app.LoadHistory()
 			if login == "" {
-				login = a.Config.DefaultLogins[host.HostGroup.Slug]
-				if login == "" && len(host.Logins) > 0 {
-					login = host.Logins[0]
-				}
+				login = a.Login(host, history)
 			}
-			if !contains(host.Logins, login) {
-				return fmt.Errorf("you cannot log in to %s as %s; allowed: %s", target, login, strings.Join(host.Logins, ", "))
+			if !slices.Contains(host.Logins, login) {
+				return fmt.Errorf("you cannot log in to %s as %s; allowed: %s", args[0], login, strings.Join(host.Logins, ", "))
 			}
-			for _, g := range ov.Access.HostGroups {
-				if g.ID == host.HostGroup.ID && app.NeedsRenewal(g, ov.Loaded) {
-					if r := a.MintOne(c, g); r.Err != nil {
-						return r.Err
-					}
-					_ = a.WriteSSHConfig(ov.Access.HostGroups)
-				}
-			}
-			ag, err := a.Agent()
+			target, _, err := ov.Target(host, login)
 			if err != nil {
 				return err
 			}
-			socket := ag.Socket
-			ag.Close()
-			ssh, err := sshconfig.Command(target, login, host.HostGroup.Slug, socket, args[1:]...)
+			ssh, err := target.Direct(args[1:]...)
 			if err != nil {
 				return err
 			}
+			history.Visited(host.ID, login, time.Now())
+			_ = history.Save()
 			ssh.Stdin, ssh.Stdout, ssh.Stderr = os.Stdin, os.Stdout, os.Stderr
-			return ssh.Run()
+			err = ssh.Run()
+			var exit *exec.ExitError
+			if errors.As(err, &exit) {
+				// ssh has said what went wrong; scripts want the exit code of the command.
+				return exitCode(exit.ExitCode())
+			}
+			return err
 		},
 	}
 	cmd.Flags().StringVarP(&login, "login", "l", "", "local user to log in as")
 	return cmd
 }
 
-func contains(list []string, s string) bool {
-	for _, item := range list {
-		if item == s {
-			return true
-		}
-	}
-	return false
-}
+// exitCode ends certifly with a code and no message of its own.
+type exitCode int
+
+func (e exitCode) Error() string { return fmt.Sprintf("exit code %d", int(e)) }
 
 func configCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "config", Short: "Read or change settings (also in the TUI under Settings)"}
-	keysHelp := "server, key_mode (auto|sk), ssh_integration (true|false), auto_renew (true|false), theme (auto|light|dark), agent, default_login.<host group>"
+	keysHelp := "server, theme (" + strings.Join(config.Themes, "|") + "), colors (" + strings.Join(config.ColorSchemes, "|") + "), animations (true|false), mouse (true|false), default_login.<host group>"
 	cmd.AddCommand(&cobra.Command{
 		Use:   "get [key]",
 		Short: "Print one setting or all of them",
@@ -426,9 +381,6 @@ func configCmd() *cobra.Command {
 			if err := setSetting(&c, args[0], args[1]); err != nil {
 				return err
 			}
-			if args[0] == "ssh_integration" && !c.SSHIntegration {
-				_ = sshconfig.RemoveInclude()
-			}
 			return c.Save()
 		},
 	})
@@ -439,16 +391,14 @@ func getSetting(c config.Config, key string) (string, error) {
 	switch {
 	case key == "server":
 		return c.Server, nil
-	case key == "key_mode":
-		return c.KeyMode, nil
-	case key == "ssh_integration":
-		return fmt.Sprint(c.SSHIntegration), nil
-	case key == "auto_renew":
-		return fmt.Sprint(c.AutoRenew), nil
 	case key == "theme":
 		return c.Theme, nil
-	case key == "agent":
-		return c.Agent, nil
+	case key == "colors":
+		return c.Colors, nil
+	case key == "animations":
+		return fmt.Sprint(c.Animations), nil
+	case key == "mouse":
+		return fmt.Sprint(c.Mouse), nil
 	case strings.HasPrefix(key, "default_login."):
 		return c.DefaultLogins[strings.TrimPrefix(key, "default_login.")], nil
 	}
@@ -469,22 +419,20 @@ func setSetting(c *config.Config, key, value string) error {
 	switch {
 	case key == "server":
 		c.Server = config.NormalizeServer(value)
-	case key == "key_mode":
-		if value != config.KeyModeAuto && value != config.KeyModeSK {
-			return errors.New("key_mode takes auto or sk")
-		}
-		c.KeyMode = value
-	case key == "ssh_integration":
-		c.SSHIntegration, err = boolean()
-	case key == "auto_renew":
-		c.AutoRenew, err = boolean()
 	case key == "theme":
-		if value != "auto" && value != "light" && value != "dark" {
-			return errors.New("theme takes auto, light or dark")
+		if !slices.Contains(config.Themes, value) {
+			return errors.New("theme takes " + strings.Join(config.Themes, ", "))
 		}
 		c.Theme = value
-	case key == "agent":
-		c.Agent = value
+	case key == "colors":
+		if !slices.Contains(config.ColorSchemes, value) {
+			return errors.New("colors takes " + strings.Join(config.ColorSchemes, ", "))
+		}
+		c.Colors = value
+	case key == "animations":
+		c.Animations, err = boolean()
+	case key == "mouse":
+		c.Mouse, err = boolean()
 	case strings.HasPrefix(key, "default_login."):
 		if c.DefaultLogins == nil {
 			c.DefaultLogins = map[string]string{}
@@ -500,7 +448,7 @@ func yubikeyCmd() *cobra.Command {
 	var name string
 	cmd := &cobra.Command{
 		Use:   "yubikey",
-		Short: "Register a YubiKey for host groups that require one: makes a key on it and approves it in your browser",
+		Short: "Register a YubiKey to connect with: makes a key on it and approves it in your browser",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			a, err := loadApp()
 			if err != nil {
@@ -512,7 +460,7 @@ func yubikeyCmd() *cobra.Command {
 			c, cancel := ctx()
 			defer cancel()
 			client := a.Client()
-			reg, keygen, err := certs.StartRegistration(c, client)
+			reg, keygen, err := keys.StartRegistration(c, client)
 			if err != nil {
 				return err
 			}
@@ -549,7 +497,6 @@ func yubikeyCmd() *cobra.Command {
 				return err
 			}
 			fmt.Printf("✓ YubiKey registered as %s (%s)\n", key.Name, key.Fingerprint)
-			fmt.Println("Run `certifly renew` to load its certificates.")
 			return nil
 		},
 	}

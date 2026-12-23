@@ -1,36 +1,36 @@
+// Package tui is the certifly terminal UI: setup, the list of hosts, connecting, sessions, keys and
+// settings, and the host setup screens.
 package tui
 
 import (
 	"context"
-	"fmt"
+	"image/color"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
-	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
+	"github.com/onesrvnet/certifly/cli/internal/api"
 	"github.com/onesrvnet/certifly/cli/internal/app"
-	"github.com/onesrvnet/certifly/cli/internal/certs"
+	"github.com/onesrvnet/certifly/cli/internal/connect"
 	"github.com/onesrvnet/certifly/cli/internal/update"
-)
-
-type screen int
-
-const (
-	screenLogin screen = iota
-	screenMain
 )
 
 type tab int
 
 const (
 	tabHosts tab = iota
-	tabCerts
+	tabSessions
+	tabKeys
 	tabSettings
 )
 
-var tabNames = []string{"Hosts", "Certificates", "Settings"}
+var tabNames = []string{"Hosts", "Sessions", "Keys", "Settings"}
+
+type sessionRow = api.SSHSession
 
 // Messages between the commands and the model.
 type (
@@ -38,68 +38,82 @@ type (
 		ov  app.Overview
 		err error
 	}
-	mintedMsg   struct{ res certs.Result }
-	execDoneMsg struct{ err error }
-	tickMsg     time.Time
-	flashMsg    struct{}
-	updateMsg   struct{ version, command string }
+	// tickMsg comes every second, for times on screen; frameMsg while something moves.
+	tickMsg   time.Time
+	frameMsg  time.Time
+	updateMsg struct{ version, command string }
 )
+
+// flash is the short line at the bottom after something happened.
+type flash struct {
+	text string
+	ok   bool
+	at   time.Time
+}
+
+const flashTime = 5 * time.Second
 
 // Model is the root of the person's TUI.
 type Model struct {
-	app    *app.App
-	theme  Theme
-	width  int
-	height int
+	app           *app.App
+	ui            *ui
+	width, height int
+	// dark and back are what the terminal said about its background.
+	dark bool
+	back color.Color
 
-	screen screen
-	tab    tab
+	setup *setupModel
+	way   *connectModel
+	find  *paletteModel
 
-	login    loginModel
+	tab      tab
+	tabAt    tween
 	hosts    hostsModel
-	certs    certsModel
+	sessions sessionsModel
+	keys     keysModel
 	settings settingsModel
 
 	overview app.Overview
+	history  app.History
 	loading  bool
-	spin     spinner.Model
 	err      error
-	flash    string
+	flash    flash
+	// framing is set while a frameMsg is on its way.
+	framing bool
+	// read is when the sessions were last asked for.
+	read time.Time
 
-	// A newer release and the command that installs it, once the daily check found one.
-	newVersion, updateCommand string
+	clicked   string
+	clickedAt time.Time
 }
 
-// New builds the TUI; it opens on the sign-in screen unless the session is still valid.
+// New builds the TUI; it opens on the setup unless the session is still valid.
 func New(a *app.App) Model {
-	theme := NewTheme(true)
-	m := Model{app: a, theme: theme, spin: newSpinner(theme)}
+	now := time.Now()
+	u := &ui{motion: a.Config.Animations, now: now, started: now}
+	m := Model{app: a, ui: u, dark: true, history: app.LoadHistory()}
+	m.setTheme()
+	m.hosts = newHostsModel(u)
+	m.hosts.pins, m.hosts.firstLogin = true, a.Login
+	m.sessions = sessionsModel{ui: u, app: a}
+	m.keys = keysModel{ui: u, app: a}
+	m.settings = settingsModel{ui: u, app: a}
 	if a.SignedIn() {
-		m.screen = screenMain
 		m.loading = true
 	} else {
-		m.screen = screenLogin
+		s := newSetup(u, a)
+		m.setup = &s
 	}
-	m.login = newLoginModel(a, theme)
-	m.hosts = newHostsModel(theme)
-	m.certs = newCertsModel(theme)
-	m.settings = newSettingsModel(a, theme)
 	return m
 }
 
-func newSpinner(t Theme) spinner.Model {
-	s := spinner.New(spinner.WithSpinner(spinner.MiniDot))
-	s.Style = lipgloss.NewStyle().Foreground(t.Brand)
-	return s
-}
-
-// Init asks the terminal for its background (for light or dark styles) and starts loading.
+// Init asks the terminal for its background and starts loading.
 func (m Model) Init() tea.Cmd {
-	cmds := []tea.Cmd{tea.RequestBackgroundColor, m.spin.Tick, tick(), checkUpdate()}
-	if m.screen == screenMain {
-		cmds = append(cmds, m.fetch())
+	cmds := []tea.Cmd{tea.RequestBackgroundColor, tick(), checkUpdate(), func() tea.Msg { return frameMsg(time.Now()) }}
+	if m.setup != nil {
+		cmds = append(cmds, m.setup.Init())
 	} else {
-		cmds = append(cmds, m.login.Init())
+		cmds = append(cmds, fetch(m.app))
 	}
 	return tea.Batch(cmds...)
 }
@@ -123,8 +137,7 @@ func checkUpdate() tea.Cmd {
 
 func tick() tea.Cmd { return tea.Tick(time.Second, func(t time.Time) tea.Msg { return tickMsg(t) }) }
 
-func (m Model) fetch() tea.Cmd {
-	a := m.app
+func fetch(a *app.App) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -133,345 +146,640 @@ func (m Model) fetch() tea.Cmd {
 	}
 }
 
-// mintCmds renews certificates; with onlyDue, only those missing or close to expiring.
-func (m Model) mintCmds(onlyDue bool) []tea.Cmd {
-	var cmds []tea.Cmd
-	for _, g := range m.overview.Access.HostGroups {
-		if onlyDue && !app.NeedsRenewal(g, m.overview.Loaded) {
-			continue
-		}
-		a := m.app
-		cmds = append(cmds, func() tea.Msg {
-			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-			defer cancel()
-			return mintedMsg{res: a.MintOne(ctx, g)}
-		})
-		m.certs.pending[g.Slug] = true
-	}
-	return cmds
+func (m *Model) refresh() tea.Cmd {
+	m.loading, m.err = true, nil
+	return fetch(m.app)
 }
 
-func (m *Model) setTheme(isDark bool) {
+func (m *Model) setTheme() {
+	dark := m.dark
 	switch m.app.Config.Theme {
 	case "light":
-		isDark = false
+		dark = false
 	case "dark":
-		isDark = true
+		dark = true
 	}
-	m.theme = NewTheme(isDark)
-	m.login.theme, m.hosts.theme, m.certs.theme = m.theme, m.theme, m.theme
-	m.settings.setTheme(m.theme)
-	m.spin.Style = lipgloss.NewStyle().Foreground(m.theme.Brand)
+	back := m.back
+	if dark != m.dark {
+		back = nil
+	}
+	m.ui.theme = newTheme(m.app.Config.Colors, dark, back)
+	m.ui.motion = m.app.Config.Animations
 }
 
-func (m *Model) showFlash(text string) tea.Cmd {
-	m.flash = text
-	return tea.Tick(3*time.Second, func(time.Time) tea.Msg { return flashMsg{} })
-}
+func (m *Model) say(text string, ok bool) { m.flash = flash{text, ok, m.ui.now} }
 
-// Update routes messages: global keys first, then the screen in front.
-func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	switch msg := msg.(type) {
-	case tea.BackgroundColorMsg:
-		m.setTheme(msg.IsDark())
-		return m, nil
-	case tea.WindowSizeMsg:
-		m.width, m.height = msg.Width, msg.Height
-		// The settings form fills the main panel: window minus frame, sidebar and panel borders.
-		m.settings.setSize(msg.Width-4-sidebarWidth-1-4, msg.Height-2-2)
-		m.hosts.setRows(msg.Height - 6)
-		return m, nil
-	case tickMsg:
-		return m, tick()
-	case flashMsg:
-		m.flash = ""
-		return m, nil
-	case updateMsg:
-		m.newVersion, m.updateCommand = msg.version, msg.command
-		return m, nil
-	case spinner.TickMsg:
-		var cmd tea.Cmd
-		m.spin, cmd = m.spin.Update(msg)
-		return m, cmd
-	case loginFinishedMsg:
-		m.screen = screenMain
-		m.loading = true
-		m.settings = newSettingsModel(m.app, m.theme)
-		m.settings.setSize(m.width-4-sidebarWidth-1-4, m.height-2-2)
-		return m, m.fetch()
-	case overviewMsg:
-		m.loading = false
-		m.err = msg.err
-		if msg.err != nil {
-			if strings.Contains(msg.err.Error(), "not signed in") || isAuthError(msg.err) {
-				m.screen = screenLogin
-				m.login = newLoginModel(m.app, m.theme)
-				return m, m.login.Init()
-			}
-			return m, nil
-		}
-		m.overview = msg.ov
-		m.settings.groups = msg.ov.Access.HostGroups
-		_ = m.app.WriteSSHConfig(msg.ov.Access.HostGroups)
-		m.hosts.setHosts(msg.ov.Hosts, m.app.Config.DefaultLogins)
-		m.certs.setOverview(msg.ov)
-		if m.app.Config.AutoRenew {
-			return m, tea.Batch(m.mintCmds(true)...)
-		}
-		return m, nil
-	case mintedMsg:
-		delete(m.certs.pending, msg.res.HostGroup.Slug)
-		m.certs.results[msg.res.HostGroup.Slug] = msg.res
-		if msg.res.Err != nil {
-			return m, m.showFlash(fmt.Sprintf("%s: %v", msg.res.HostGroup.Name, msg.res.Err))
-		}
-		if len(m.certs.pending) == 0 {
-			return m, m.fetch()
-		}
-		return m, nil
-	case execDoneMsg:
-		if msg.err != nil {
-			return m, m.showFlash(msg.err.Error())
-		}
-		return m, m.fetch()
-	case regStartedMsg, regKeyMadeMsg, regSubmittedMsg, regDoneMsg:
-		// The registration's steps belong to Settings, whichever screen is in front.
-		var cmd tea.Cmd
-		m.settings, cmd = m.settings.Update(msg)
-		return m, cmd
-	case skRegisteredMsg:
-		// The renewals refresh the overview once they are done.
-		cmds := []tea.Cmd{m.showFlash("YubiKey registered as " + msg.name)}
-		for _, g := range m.overview.Access.HostGroups {
-			if !certs.UsesSK(m.app.Config, g) {
-				continue
-			}
-			a, g := m.app, g
-			m.certs.pending[g.Slug] = true
-			cmds = append(cmds, func() tea.Msg {
-				ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-				defer cancel()
-				return mintedMsg{res: a.MintOne(ctx, g)}
-			})
-		}
-		if len(cmds) == 1 {
-			cmds = append(cmds, m.fetch())
-		}
-		return m, tea.Batch(cmds...)
-	case settingsSavedMsg:
-		m.setTheme(m.theme.IsDark)
-		return m, tea.Batch(m.showFlash("Settings saved"), m.fetch())
-	case signedOutMsg:
-		m.screen = screenLogin
-		m.overview = app.Overview{}
-		m.login = newLoginModel(m.app, m.theme)
-		return m, m.login.Init()
-	case tea.KeyPressMsg:
-		if msg.String() == "ctrl+c" {
-			return m, tea.Quit
-		}
+// show switches the screen.
+func (m *Model) show(t tab) tea.Cmd {
+	if t == m.tab {
+		return nil
 	}
-
-	if m.screen == screenLogin {
-		var cmd tea.Cmd
-		m.login, cmd = m.login.Update(msg)
-		return m, cmd
-	}
-	return m.updateMain(msg)
-}
-
-func (m Model) updateMain(msg tea.Msg) (tea.Model, tea.Cmd) {
-	if key, ok := msg.(tea.KeyPressMsg); ok && !m.typing() {
-		switch key.String() {
-		case "q":
-			return m, tea.Quit
-		case "1":
-			m.tab = tabHosts
-			return m, nil
-		case "2":
-			m.tab = tabCerts
-			return m, nil
-		case "3", "s":
-			m.tab = tabSettings
-			return m, m.settings.focus()
-		case "tab":
-			if m.tab != tabHosts {
-				m.tab = (m.tab + 1) % 3
-				if m.tab == tabSettings {
-					return m, m.settings.focus()
-				}
-				return m, nil
-			}
-		case "shift+tab":
-			m.tab = (m.tab + 2) % 3
-			return m, nil
-		case "r":
-			return m, tea.Batch(m.mintCmds(false)...)
-		case "ctrl+r":
-			m.loading = true
-			return m, m.fetch()
-		}
-	}
-	var cmd tea.Cmd
-	switch m.tab {
+	m.tab = t
+	m.ui.moveTo(&m.tabAt, float64(t), 180*time.Millisecond)
+	now := m.ui.now
+	switch t {
 	case tabHosts:
-		var action hostAction
-		m.hosts, cmd, action = m.hosts.Update(msg)
-		if action.connect != nil {
-			return m, m.connect(*action.connect)
-		}
-	case tabCerts:
-		var renew string
-		m.certs, cmd, renew = m.certs.Update(msg)
-		if renew != "" {
-			for _, g := range m.overview.Access.HostGroups {
-				if g.Slug == renew {
-					a, g := m.app, g
-					m.certs.pending[g.Slug] = true
-					return m, func() tea.Msg {
-						ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-						defer cancel()
-						return mintedMsg{res: a.MintOne(ctx, g)}
-					}
-				}
-			}
-		}
+		m.hosts.since = now
+	case tabSessions:
+		m.sessions.since, m.read = now, now
+		return m.sessions.load()
+	case tabKeys:
+		m.keys.since = now
 	case tabSettings:
-		m.settings, cmd = m.settings.Update(msg)
+		m.settings.since = now
+	}
+	return nil
+}
+
+// connect opens the way to a host.
+func (m *Model) connect(to connectTarget) tea.Cmd {
+	way, cmd := startConnect(m.ui, m.app, m.overview, to)
+	if noKey(way.err) {
+		m.say("You need a registered key for this host", false)
+		return m.show(tabKeys)
+	}
+	if way.err == nil && !connect.Supported() {
+		way.close()
+		return direct(way.target, to)
+	}
+	m.way = way
+	return cmd
+}
+
+// startSetup goes back to signing in.
+func (m *Model) startSetup(server bool) tea.Cmd {
+	m.overview, m.err, m.loading = app.Overview{}, nil, false
+	s := newSetup(m.ui, m.app)
+	if server {
+		s.goTo(stepServer)
+		m.setup = &s
+		return s.server.Focus()
+	}
+	m.setup = &s
+	return s.Init()
+}
+
+// Update handles a message and keeps frames coming while something moves.
+func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if _, ok := msg.(frameMsg); ok {
+		m.framing = false
+	}
+	m.ui.now = time.Now()
+	cmd := (&m).handle(msg)
+	if every := m.frames(); every > 0 && !m.framing {
+		m.framing = true
+		cmd = tea.Batch(cmd, tea.Tick(every, func(t time.Time) tea.Msg { return frameMsg(t) }))
 	}
 	return m, cmd
 }
 
-// typing reports whether keys should go to an input instead of the global shortcuts.
-func (m Model) typing() bool {
-	return (m.tab == tabHosts && m.hosts.filtering) || m.tab == tabSettings && m.settings.editing()
+// frames is the time to the next frame, or 0 while everything stands still.
+func (m *Model) frames() time.Duration {
+	u := m.ui
+	if !u.motion {
+		return 0
+	}
+	fast := u.shining() || m.tabAt.moving(u.now) || m.flash.text != "" && u.now.Before(m.flash.at.Add(flashFade))
+	slow := m.loading
+	switch {
+	case m.way != nil:
+		// The light on the route needs the smooth pace too.
+		fast = fast || m.way.err == nil
+	case m.setup != nil:
+		fast = fast || m.setup.bar.moving(u.now)
+		slow = slow || m.setup.waiting()
+	default:
+		if m.find != nil {
+			fast = fast || m.find.sel.moving(u.now)
+		}
+		switch m.tab {
+		case tabHosts:
+			fast = fast || m.hosts.moving()
+		case tabSessions:
+			fast = fast || m.sessions.moving()
+		case tabKeys:
+			fast = fast || m.keys.moving()
+			slow = slow || m.keys.reg != nil && m.keys.reg.err == nil || m.keys.adding != nil
+		case tabSettings:
+			fast = fast || m.settings.moving()
+		}
+	}
+	switch {
+	case fast:
+		return fastFrame
+	case slow:
+		return slowFrame
+	}
+	return 0
 }
 
-// View draws the window frame and the screen in front.
+func (m *Model) handle(msg tea.Msg) tea.Cmd {
+	switch msg := msg.(type) {
+	case tea.BackgroundColorMsg:
+		m.dark, m.back = msg.IsDark(), msg.Color
+		m.setTheme()
+		return nil
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+		m.layout()
+		return nil
+	case frameMsg:
+		return nil
+	case tickMsg:
+		cmd := tick()
+		if m.flash.text != "" && m.ui.now.After(m.flash.at.Add(flashTime)) {
+			m.flash = flash{}
+		}
+		if m.setup == nil && m.way == nil && m.tab == tabSessions && m.ui.now.After(m.read.Add(refreshSessions)) {
+			m.read = m.ui.now
+			return tea.Batch(cmd, m.sessions.load())
+		}
+		return cmd
+	case updateMsg:
+		m.settings.newVersion, m.settings.updateCommand = msg.version, msg.command
+		return nil
+	case tea.MouseMotionMsg:
+		m.ui.hover = m.ui.zones.hit(msg.X, msg.Y)
+		return nil
+	case tea.MouseClickMsg:
+		if msg.Button != tea.MouseLeft {
+			return nil
+		}
+		return m.click(m.ui.zones.hit(msg.X, msg.Y))
+	case tea.MouseReleaseMsg:
+		return nil
+	case setupDoneMsg:
+		if m.setup == nil {
+			return nil
+		}
+		m.setup = nil
+		m.ui.started = m.ui.now
+		return m.refresh()
+	case signedOutMsg:
+		return m.startSetup(false)
+	case changeServerMsg:
+		return m.startSetup(true)
+	case settingsSavedMsg:
+		m.setTheme()
+		if msg.err != nil {
+			m.say(msg.err.Error(), false)
+		}
+		return nil
+	case openMsg:
+		if m.way == nil || m.way.conn != msg.conn {
+			return nil
+		}
+		m.history.Visited(m.way.to.host.ID, m.way.to.login, m.ui.now)
+		_ = m.history.Save()
+		return m.way.shell()
+	case shellMsg:
+		m.way = nil
+		m.say(msg.ending())
+		m.hosts.since = m.ui.now
+		return m.refresh()
+	case tea.KeyPressMsg:
+		if msg.String() == "ctrl+c" {
+			return m.quit()
+		}
+	}
+	if m.setup != nil {
+		s, cmd := m.setup.Update(msg)
+		m.setup = &s
+		return cmd
+	}
+	switch msg := msg.(type) {
+	case overviewMsg:
+		return m.loaded(msg)
+	case sessionsMsg:
+		if msg.err == nil {
+			m.overview.Sessions = msg.list
+			m.sessions.set(msg.list)
+		} else if isAuthError(msg.err) {
+			return m.startSetup(false)
+		}
+		return nil
+	case sessionEndedMsg:
+		if msg.err != nil {
+			m.say(msg.err.Error(), false)
+		} else {
+			m.say("Ending the session on "+msg.name, true)
+		}
+		return m.sessions.load()
+	case keyAddedMsg:
+		m.keys.reg = nil
+		m.say("Added the key "+msg.name, true)
+		return m.refresh()
+	case keyWatchMsg:
+		return m.keys.update(msg)
+	}
+	if _, ok := regOf(msg); ok {
+		return m.keys.update(msg)
+	}
+	if m.way != nil {
+		if key, ok := msg.(tea.KeyPressMsg); ok && key.String() == "esc" {
+			m.way.close()
+			m.way = nil
+			return nil
+		}
+		return m.way.update(msg)
+	}
+	if m.find != nil {
+		if key, ok := msg.(tea.KeyPressMsg); ok && (key.String() == "esc" || key.String() == "ctrl+k") {
+			m.find = nil
+			return nil
+		}
+		chosen, cmd := m.find.update(msg)
+		return m.run(chosen, cmd)
+	}
+	return m.main(msg)
+}
+
+func (m *Model) quit() tea.Cmd {
+	if m.way != nil {
+		// Give ssh its end before the process is gone.
+		if c := m.way.conn; c != nil {
+			return tea.Sequence(func() tea.Msg { c.Close(); return nil }, tea.Quit)
+		}
+	}
+	if m.keys.reg != nil {
+		m.keys.reg.stop()
+	}
+	if m.setup != nil && m.setup.keys.reg != nil {
+		m.setup.keys.reg.stop()
+	}
+	return tea.Quit
+}
+
+func (m *Model) run(c *command, cmd tea.Cmd) tea.Cmd {
+	if c == nil {
+		return cmd
+	}
+	m.find = nil
+	return tea.Batch(cmd, c.run(m))
+}
+
+func (m *Model) loaded(msg overviewMsg) tea.Cmd {
+	m.loading, m.err = false, msg.err
+	if msg.err != nil {
+		if msg.err == app.ErrNotSignedIn || isAuthError(msg.err) {
+			return m.startSetup(false)
+		}
+		return nil
+	}
+	m.overview = msg.ov
+	m.keys.ov = msg.ov
+	m.settings.groups = msg.ov.Access.HostGroups
+	m.sessions.set(msg.ov.Sessions)
+	m.hosts.setHosts(msg.ov.Hosts, m.history)
+	return nil
+}
+
+// typing reports whether letters go to an input or a question instead of the shortcuts.
+func (m *Model) typing() bool {
+	return m.tab == tabHosts && m.hosts.searching || m.tab == tabSessions && m.sessions.ending != "" ||
+		m.tab == tabKeys && m.keys.reg != nil || m.tab == tabSettings && m.settings.leaving
+}
+
+func (m *Model) main(msg tea.Msg) tea.Cmd {
+	if key, ok := msg.(tea.KeyPressMsg); ok {
+		if key.String() == "ctrl+k" {
+			var cmd tea.Cmd
+			m.find, cmd = newPalette(m.ui, m.commands())
+			return cmd
+		}
+		if !m.typing() {
+			switch k := key.String(); k {
+			case "q":
+				return m.quit()
+			case "1", "2", "3", "4":
+				return m.show(tab(k[0] - '1'))
+			case "tab":
+				if m.tab != tabHosts {
+					return m.show((m.tab + 1) % tab(len(tabNames)))
+				}
+			case "shift+tab":
+				return m.show((m.tab + tab(len(tabNames)) - 1) % tab(len(tabNames)))
+			case "ctrl+r":
+				return m.refresh()
+			}
+			if m.err != nil {
+				if key.String() == "enter" {
+					return m.refresh()
+				}
+				return nil
+			}
+		}
+	}
+	switch m.tab {
+	case tabSessions:
+		return m.sessions.update(msg)
+	case tabKeys:
+		return m.keys.update(msg)
+	case tabSettings:
+		return m.settings.update(msg)
+	}
+	var cmd tea.Cmd
+	var action hostAction
+	m.hosts, cmd, action = m.hosts.Update(msg)
+	return m.hostAction(cmd, action)
+}
+
+func (m *Model) hostAction(cmd tea.Cmd, action hostAction) tea.Cmd {
+	switch {
+	case action.connect != nil:
+		return tea.Batch(cmd, m.connect(*action.connect))
+	case action.pin != "":
+		if m.history.ToggleFavourite(action.pin) {
+			m.say("Added to favourites", true)
+		} else {
+			m.say("Removed from favourites", true)
+		}
+		if err := m.history.Save(); err != nil {
+			m.say(err.Error(), false)
+		}
+		m.hosts.history = m.history
+		m.hosts.apply(true)
+	}
+	return cmd
+}
+
+const doubleClick = 400 * time.Millisecond
+
+func (m *Model) click(id string) tea.Cmd {
+	double := id != "" && id == m.clicked && m.ui.now.Sub(m.clickedAt) < doubleClick
+	m.clicked, m.clickedAt = id, m.ui.now
+	if double {
+		m.clicked = ""
+	}
+	if sign, ok := strings.CutPrefix(id, "key:"); ok {
+		return m.handle(pressed(sign))
+	}
+	switch {
+	case m.setup != nil:
+		return m.setup.click(id)
+	case m.way != nil:
+		return nil
+	case m.find != nil:
+		if id == "" {
+			m.find = nil
+			return nil
+		}
+		return m.run(m.find.click(id), nil)
+	}
+	if n, ok := strings.CutPrefix(id, "tab:"); ok {
+		i, _ := strconv.Atoi(n)
+		return m.show(tab(i))
+	}
+	switch m.tab {
+	case tabSessions:
+		return m.sessions.click(id, double)
+	case tabKeys:
+		return m.keys.click(id)
+	case tabSettings:
+		return m.settings.click(id)
+	}
+	cmd, action := m.hosts.click(id, double)
+	return m.hostAction(cmd, action)
+}
+
+// --- drawing ---
+
+const (
+	sidebarWidth = 18
+	// wideFrom is the window width from which there is a sidebar and details next to the list.
+	wideFrom    = 100
+	detailWidth = 34
+	flashFade   = 600 * time.Millisecond
+)
+
+func (m *Model) wide() bool { return m.width >= wideFrom }
+
+func (m *Model) layout() {
+	rows := m.height - 2
+	if m.wide() {
+		rows -= 2
+	} else {
+		rows -= 3
+	}
+	m.hosts.setRows(rows - headRows)
+	m.sessions.rows = rows - headRows
+	m.sessions.scroll()
+}
+
+// View draws the frame and the screen in front.
 func (m Model) View() tea.View {
-	t := m.theme
+	u, t := m.ui, m.ui.theme
 	w, h := m.width, m.height
 	if w == 0 {
 		w, h = 100, 30
 	}
+	u.zones.reset()
 	right := ""
-	if m.app.Session != nil && m.screen == screenMain {
-		right = t.Strong.Render(m.app.Session.User.Username) + t.Dim.Render("  "+serverHost(m.app.Config.Server))
+	if m.app.Session != nil && m.setup == nil {
+		right = t.Strong.Render(truncate(m.app.Session.User.Username, 20)) + t.Dim.Render("  "+truncate(serverHost(m.app.Config.Server), 40))
 	}
-	var body, bottom string
-	if m.screen == screenLogin {
-		l := m.login
-		l.width, l.height = w-4, h-2
-		body = l.View(m.spin.View())
-		bottom = t.hints(l.hints())
-	} else {
-		body = m.viewMain(w-4, h-2)
-		bottom = t.hints(m.helpPairs())
-		if m.flash != "" {
-			bottom = t.Warn.Render(m.flash)
-		}
+	var body string
+	var hints [][2]string
+	switch {
+	case m.setup != nil:
+		body, hints = m.setup.View(w-4, h-2), m.setup.help()
+	case m.way != nil:
+		body, hints = m.way.View(w-4, h-2), m.way.hints()
+	default:
+		body, hints = m.viewMain(w-4, h-2), m.help()
 	}
-	v := tea.NewView(t.frame(w, h, t.logo(), right, bottom, body))
+	bottom := u.hints(hints)
+	if m.flash.text != "" && m.setup == nil && m.way == nil {
+		bottom = m.viewFlash(w - 8)
+	}
+	frame := t.frame(w, h, u.logo(), right, fit(bottom, min(ansiWidth(bottom), w-6)), body)
+	if m.find != nil {
+		frame = u.overlay(frame, m.find.View(w), w)
+	}
+	v := tea.NewView(u.zones.scan(frame))
 	v.AltScreen = true
 	v.WindowTitle = "certifly"
+	if m.app.Config.Mouse {
+		v.MouseMode = tea.MouseModeAllMotion
+	}
 	return v
 }
 
-func serverHost(server string) string {
-	s := strings.TrimPrefix(strings.TrimPrefix(server, "https://"), "http://")
-	return strings.TrimSuffix(s, "/")
+func (m Model) viewFlash(width int) string {
+	t := m.ui.theme
+	mark, c := "✓ ", t.Success
+	if !m.flash.ok {
+		mark, c = "✗ ", t.Danger
+	}
+	text := truncate(mark+m.flash.text, width-2)
+	k := 1.0
+	if m.ui.motion {
+		k = progress(m.flash.at, flashFade, m.ui.now)
+	}
+	if k < 1 && !t.Flat {
+		// A short light behind the text that fades away.
+		return lipgloss.NewStyle().Background(t.blend(c, t.Back, k)).Foreground(t.blend(t.Back, c, k)).Bold(true).Render(" " + text + " ")
+	}
+	return lipgloss.NewStyle().Foreground(c).Bold(true).Render(" " + text + " ")
 }
 
-const sidebarWidth = 24
-
-// viewMain is the sidebar next to the panel of the current screen.
-func (m Model) viewMain(width, height int) string {
-	t := m.theme
-	panelW := width - sidebarWidth - 1
-	title := tabNames[m.tab]
-	var content string
-	switch {
-	case m.loading && len(m.overview.Hosts) == 0 && m.err == nil:
-		content = "\n" + m.spin.View() + t.Dim.Render(" Loading hosts and certificates …")
-	case m.err != nil:
-		content = "\n" + t.Bad.Render("✗ "+m.err.Error()) + "\n\n" + t.hints([][2]string{{"ctrl+r", "try again"}})
-	default:
-		inner := panelW - 4
-		switch m.tab {
-		case tabHosts:
-			content = m.hosts.View(inner, height-2)
-		case tabCerts:
-			content = m.certs.View(inner, m.spin.View())
-		case tabSettings:
-			content = m.settings.View(inner, m.spin.View())
-		}
+func (m Model) help() [][2]string {
+	if m.err != nil {
+		return [][2]string{{"↵", "try again"}, {"q", "quit"}}
 	}
-	panel := t.panel(title, panelW, height, true, content)
-	return lipgloss.JoinHorizontal(lipgloss.Top, m.sidebar(height), " ", panel)
-}
-
-// sidebar lists the screens and, below, each host group's certificate.
-func (m Model) sidebar(height int) string {
-	t := m.theme
-	var b strings.Builder
-	b.WriteString("\n")
-	for i, name := range tabNames {
-		label := fmt.Sprintf("%d  %s", i+1, name)
-		if tab(i) == m.tab {
-			b.WriteString(t.NavActive.Width(sidebarWidth-1).Render("▸ "+label) + "\n")
-		} else {
-			b.WriteString(t.Nav.Width(sidebarWidth-1).Render("  "+label) + "\n")
-		}
-	}
-	if groups := m.overview.Access.HostGroups; len(groups) > 0 {
-		b.WriteString("\n" + t.Section.Render(" Certificates") + "\n")
-		for _, g := range groups {
-			name := fmt.Sprintf(" %-11s", truncate(g.Slug, 11))
-			switch left, ok := m.certs.remaining(g.Slug); {
-			case m.certs.pending[g.Slug]:
-				b.WriteString(name + fmt.Sprintf("%7s ", "") + m.spin.View() + "\n")
-			case !ok:
-				b.WriteString(name + t.Dim.Render(fmt.Sprintf("%7s ", "none")) + t.dot("bad") + "\n")
-			case left < 30*time.Minute:
-				b.WriteString(name + t.Warn.Render(fmt.Sprintf("%7s ", shortDuration(left))) + t.dot("warn") + "\n")
-			default:
-				b.WriteString(name + t.Dim.Render(fmt.Sprintf("%7s ", shortDuration(left))) + t.dot("ok") + "\n")
-			}
-		}
-	}
-	if m.newVersion != "" {
-		b.WriteString("\n" + t.Section.Render(" Update") + "\n")
-		b.WriteString(t.Warn.Render(" "+truncate(m.newVersion+" available", sidebarWidth-2)) + "\n")
-		b.WriteString(t.Dim.Render(" "+truncate(m.updateCommand, sidebarWidth-2)) + "\n")
-	}
-	return lipgloss.NewStyle().Width(sidebarWidth).Height(height).Render(b.String())
-}
-
-func (m Model) helpPairs() [][2]string {
+	var out [][2]string
 	switch m.tab {
 	case tabHosts:
-		if m.hosts.filtering {
-			return [][2]string{{"↵", "connect"}, {"↑↓", "move"}, {"esc", "stop filtering"}}
-		}
-		return [][2]string{{"↵", "connect"}, {"/", "filter"}, {"tab", "login"}, {"r", "renew"}, {"1-3", "screens"}, {"q", "quit"}}
-	case tabCerts:
-		return [][2]string{{"↵", "renew selected"}, {"r", "renew all"}, {"1-3", "screens"}, {"q", "quit"}}
-	default:
-		return m.settings.help()
+		out = m.hosts.help()
+	case tabSessions:
+		out = m.sessions.help()
+	case tabKeys:
+		out = m.keys.help()
+	case tabSettings:
+		out = m.settings.help()
 	}
+	if (&m).typing() {
+		return out
+	}
+	return append(out, [2]string{"ctrl+k", "go to"}, [2]string{"q", "quit"})
 }
 
-// connect hands the terminal to ssh and comes back to the TUI afterwards.
-func (m Model) connect(target connectTarget) tea.Cmd {
-	ag, err := m.app.Agent()
-	if err != nil {
-		return func() tea.Msg { return execDoneMsg{err: err} }
+// content is the screen of the current tab.
+func (m Model) content(width int) string {
+	u, t := m.ui, m.ui.theme
+	switch {
+	case m.err != nil:
+		return t.Bad.Width(width).Render("✗ "+m.err.Error()) + "\n\n" + u.button("key:↵", "Try again", true)
+	case m.loading && m.overview.Access.User.ID == "":
+		return u.spinner() + t.Dim.Render(" Loading")
 	}
-	socket := ag.Socket
-	ag.Close()
-	cmd, err := sshCommand(target.host, target.login, target.hostGroup, socket)
-	if err != nil {
-		return func() tea.Msg { return execDoneMsg{err: err} }
+	switch m.tab {
+	case tabSessions:
+		return m.sessions.View(width)
+	case tabKeys:
+		return m.keys.View(width)
+	case tabSettings:
+		return m.settings.View(width)
 	}
-	return tea.ExecProcess(cmd, func(err error) tea.Msg { return execDoneMsg{err: nil} })
+	return m.hosts.View(width)
+}
+
+func (m Model) viewMain(width, height int) string {
+	t := m.ui.theme
+	if !(&m).wide() {
+		return m.tabs(width) + "\n" + m.content(width)
+	}
+	list := width - sidebarWidth - 1
+	details := m.tab == tabHosts && m.err == nil && len(m.hosts.shown) > 0
+	if details {
+		list -= detailWidth + 1
+	}
+	panels := []string{m.sidebar(height), " ", t.panel(tabNames[m.tab], list, height, true, m.content(list-4))}
+	if details {
+		panels = append(panels, " ", t.panel("Details", detailWidth, height, false, m.hosts.detail(detailWidth-4, m.about)))
+	}
+	return beside(height, panels...)
+}
+
+// beside puts blocks next to each other. lipgloss would do it too, but would lose the click marks.
+func beside(height int, blocks ...string) string {
+	rows := make([]string, height)
+	for _, b := range blocks {
+		lines := strings.Split(b, "\n")
+		wide := 0
+		for _, l := range lines {
+			wide = max(wide, ansiWidth(l))
+		}
+		for i := range rows {
+			line := ""
+			if i < len(lines) {
+				line = lines[i]
+			}
+			rows[i] += fit(line, wide)
+		}
+	}
+	return strings.Join(rows, "\n")
+}
+
+// about adds the gateway, the last visit and running sessions to a host's details.
+func (m Model) about(h api.ReachableHost) [][2]string {
+	var out [][2]string
+	t := m.ui.theme
+	if g, ok := m.overview.Group(h.HostGroup.ID); ok {
+		if g.Gateway != nil {
+			out = append(out, [2]string{"Through", g.Gateway.Name})
+		} else {
+			out = append(out, [2]string{"Through", t.Warn.Render("no gateway")})
+		}
+	}
+	if i := slices.IndexFunc(m.history.Recent, func(v app.Visit) bool { return v.HostID == h.ID }); i >= 0 {
+		out = append(out, [2]string{"Last used", ago(time.Since(m.history.Recent[i].At))})
+	}
+	running := 0
+	for _, s := range m.overview.Sessions {
+		if s.Status == "active" && s.Host.ID == h.ID {
+			running++
+		}
+	}
+	if running > 0 {
+		out = append(out, [2]string{"Sessions", t.OK.Render(strconv.Itoa(running) + " running")})
+	}
+	return out
+}
+
+func (m Model) sidebar(height int) string {
+	u, t := m.ui, m.ui.theme
+	lines := []string{""}
+	for i, name := range tabNames {
+		k := u.highlight(m.tabAt, i)
+		id := "tab:" + strconv.Itoa(i)
+		st := t.Row
+		if tab(i) == m.tab {
+			st = t.Title
+		}
+		if k == 0 && u.hover == id {
+			k = 0.4
+		}
+		lines = append(lines, u.zones.mark(id, u.selectedRow(st.Render(name), sidebarWidth, k)))
+	}
+	if m.settings.newVersion != "" {
+		for len(lines) < height-3 {
+			lines = append(lines, "")
+		}
+		lines = append(lines, "  "+t.Warn.Render("Update"), "  "+t.Dim.Render(truncate(m.settings.newVersion, sidebarWidth-3)))
+	}
+	for i := range lines {
+		lines[i] = fit(lines[i], sidebarWidth)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// tabs is the row of names for narrow windows, with a line that slides to the current one.
+func (m Model) tabs(width int) string {
+	u, t := m.ui, m.ui.theme
+	var names strings.Builder
+	var from, wide [4]float64
+	x := 1
+	names.WriteByte(' ')
+	for i, name := range tabNames {
+		id := "tab:" + strconv.Itoa(i)
+		st := t.Dim
+		if tab(i) == m.tab {
+			st = t.Title
+		} else if u.hover == id {
+			st = t.Row
+		}
+		from[i], wide[i] = float64(x), float64(len(name))
+		names.WriteString(u.zones.mark(id, st.Render(name)) + "   ")
+		x += len(name) + 3
+	}
+	at := m.tabAt.at(u.now)
+	i := min(int(at), len(tabNames)-1)
+	j := min(i+1, len(tabNames)-1)
+	k := at - float64(i)
+	start := int(from[i]+(from[j]-from[i])*k+0.5) - 0
+	long := int(wide[i] + (wide[j]-wide[i])*k + 0.5)
+	rest := max(width-start-long, 0)
+	line := lipgloss.NewStyle().Foreground(t.Border)
+	return names.String() + "\n" + line.Render(strings.Repeat("─", start)) + t.Key.Render(strings.Repeat("━", long)) + line.Render(strings.Repeat("─", rest))
 }

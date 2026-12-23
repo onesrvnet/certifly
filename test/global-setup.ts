@@ -45,8 +45,10 @@ export default async function setup() {
   if (applied === false) throw new Error('The test database could not be migrated')
 
   const outbox = mkdtempSync(join(tmpdir(), 'certifly-mail-'))
+  const recordings = mkdtempSync(join(tmpdir(), 'certifly-recordings-'))
   process.env.DATABASE_URL = url.toString()
   process.env.MAIL_OUTBOX_DIR = outbox
+  process.env.RECORDINGS_DIR = recordings
   process.env.URL ??= 'http://localhost:3000'
   process.env.SECRET_KEY ??= 'test-secret-key-test-secret-key-0000'
   process.env.CERTIFLY_MASTER_KEY ??= 'a1'.repeat(32)
@@ -57,6 +59,7 @@ export default async function setup() {
 
   return async () => {
     rmSync(outbox, { recursive: true, force: true })
+    rmSync(recordings, { recursive: true, force: true })
     if (fixed) return
     const cleanup = postgres(adminUrl.toString(), { max: 1, onnotice: () => {} })
     await cleanup.unsafe(`drop database if exists "${name}" with (force)`)

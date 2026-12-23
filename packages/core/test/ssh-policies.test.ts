@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { type Actor, sshAccessPolicy, sshCaPolicy, sshCertificatePolicy, sshHostGroupPolicy, sshHostPolicy, sshJoinTokenPolicy } from '../src/policies'
+import { type Actor, sshAccessPolicy, sshCaPolicy, sshHostGroupPolicy, sshHostPolicy, sshJoinTokenPolicy } from '../src/policies'
 
 const actor = (role: Actor['role'], kind: Actor['kind'] = 'session'): Actor => ({ id: `${role}-1`, role, kind, reauth_at: null })
 
@@ -32,16 +32,5 @@ describe('SSH policies', () => {
   it('lets operators manage hosts', () => {
     expect(sshHostPolicy.can(actor('viewer'), 'read', undefined)).toBe(false)
     expect(sshHostPolicy.can(actor('operator', 'api_key'), 'manage', undefined)).toBe(true)
-  })
-
-  it('shows and revokes own user certificates to anyone, all certificates to operators; only admin sessions sign for others', () => {
-    const own = { kind: 'user' as const, user_id: 'viewer-1' }
-    expect(sshCertificatePolicy.abilities(actor('viewer'), own)).toEqual({ read: true, revoke: true, sign_for_others: false })
-    expect(sshCertificatePolicy.can(actor('viewer'), 'read', { kind: 'user', user_id: 'someone' })).toBe(false)
-    expect(sshCertificatePolicy.can(actor('viewer'), 'read', { kind: 'host', user_id: null })).toBe(false)
-    expect(sshCertificatePolicy.can(actor('operator'), 'revoke', { kind: 'host', user_id: null })).toBe(true)
-    expect(sshCertificatePolicy.can(actor('operator'), 'sign_for_others', undefined)).toBe(false)
-    expect(sshCertificatePolicy.can(actor('admin', 'api_key'), 'sign_for_others', undefined)).toBe(false)
-    expect(sshCertificatePolicy.can(actor('admin'), 'sign_for_others', undefined)).toBe(true)
   })
 })

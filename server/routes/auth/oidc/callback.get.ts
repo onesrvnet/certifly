@@ -10,7 +10,8 @@ const REAUTH_MAX_AGE_SECONDS = 5 * 60
 
 /**
  * Complete an OpenID Connect flow. For a sign-in: verify the response, find or create the
- * account (the provider must vouch for the email address), start a session and go to the app;
+ * account (the provider must vouch for the email address), start a session and go to
+ * the page they wanted;
  * a refusal returns to the sign-in page with an error code. For a re-authentication: check
  * that the provider signed in the same person just now, mark the session re-authenticated and
  * return to the page it started from (with `?reauth_error=` when that failed).
@@ -19,12 +20,14 @@ export default defineEventHandler(async (event) => {
   if (!oidcEnabled()) throw createError({ statusCode: 404 })
   await limit(event, 'signinVerify', clientIp(event))
   const flow = await authFlowSession(event)
-  const { codeVerifier, state, setupToken, reauth } = flow.data
+  const { codeVerifier, state, setupToken, reauth, return_to } = flow.data
   await flow.clear()
 
   if (reauth) return finishReauth(event, { codeVerifier, state, reauth })
 
-  const fail = (code: string) => sendRedirect(event, `/login?error=${code}`)
+  const returnTo = safeReturnPath(return_to)
+  const loginPath = returnTo === '/' ? '/login' : withQuery('/login', 'redirect', returnTo)
+  const fail = (code: string) => sendRedirect(event, withQuery(loginPath, 'error', code))
   if (!codeVerifier || !state) return fail('oidc_state')
 
   try {
@@ -37,7 +40,7 @@ export default defineEventHandler(async (event) => {
     // A failing group sync must not lock anyone out; memberships stay as they were until the next sign-in.
     await syncProviderGroups(useContext(), user, profile.groups).catch((error) => logServerError('[auth] syncing provider groups failed', error, { provider: OIDC_ID }))
     await signIn(event, user, 'oidc')
-    return sendRedirect(event, '/')
+    return sendRedirect(event, returnTo)
   } catch (error) {
     if (error instanceof ProviderError || error instanceof AppError) return fail(error.code)
     logServerError('[auth] oidc sign-in failed', error, { provider: OIDC_ID })

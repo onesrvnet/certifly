@@ -60,7 +60,7 @@ run yourself, with nothing held back behind a paywall.
 ## Status
 
 **Pre-release.** Everything below is built and tested: the CA hierarchy, templates, issuance,
-revocation, ACME, EST, trust bundles, alerts and the SSH CA with its command-line tool. It has
+revocation, ACME, EST, trust bundles, alerts and SSH access through a gateway with its command-line tool. It has
 not had an outside security review yet, so treat it as such before it protects anything you
 care about.
 
@@ -99,11 +99,10 @@ The depth is up to you: a root with one issuing CA works just as well.
 - **Trust bundles.** Named sets of CA certificates that clients can download to build their
   trust stores.
 - **Audit log.** Who issued, revoked or changed what, and when.
-- **SSH certificates.** An SSH CA that signs short-lived user certificates and host
-  certificates. People sign in with the `certifly` command-line tool (passkey, YubiKey or single
-  sign-on in the browser) and get certificates for the host groups their groups may reach; hosts
-  join with a one-time token and keep their certificate, the CA key and the revocation list up to
-  date on their own.
+- **SSH access.** People reach your servers through the certifly SSH gateway, on your jump host or
+  next to certifly. Groups decide who may log in where and as whom, each connection is approved in
+  the browser, and sessions can be recorded and watched. Hosts only trust the gateway's CA key, so
+  no personal keys end up on them.
 
 ### The command-line tool
 
@@ -111,11 +110,26 @@ The depth is up to you: a root with one issuing CA works just as well.
 brew install onesrvnet/tap/certifly   # or see "Installing the CLI" below
 certifly login --server certifly.example.com
 certifly                              # pick a host and connect
+certifly ssh web1 -- uptime           # or without the interface
 ```
 
-On a server, as root: `certifly host join --server certifly.example.com <join token>`. It
-configures sshd (checked with `sshd -t` before it is reloaded) and installs a timer that renews
-the host certificate and fetches the revocation list every 15 minutes.
+The interface finds hosts as you type, keeps favourites and recent hosts on top, and takes the mouse
+too. It connects through the SSH gateway with your registered YubiKey, or else with a registered key from
+`~/.ssh`, and opens the approval in your browser. Colours, animations and the mouse are in its settings.
+
+### Adding a host
+
+In certifly, open SSH, Hosts and choose "Add host". It gives you one command to run on the server:
+
+```sh
+curl -fsSL https://certifly.example.com/api/pki/ssh/join.sh | sudo sh -s -- <join token>
+```
+
+The script stores the CA key, adds one `TrustedUserCAKeys` setting to sshd, has sshd check it and
+registers the host. If a step fails, it puts everything back. Nothing of certifly keeps running on
+the host. Keep a way in that does not need the gateway, for when it is down.
+
+### Security keys
 
 Host groups that require a YubiKey need an OpenSSH with FIDO support on the person's machine.
 Apple's built-in `ssh` has none; `brew install openssh` provides it.
@@ -200,6 +214,35 @@ It installs the latest release to `/usr/local/bin` (with sudo if needed) after c
 SHA-256 checksum. Set `INSTALL_DIR` for another folder or `CERTIFLY_VERSION` for a specific
 release. `certifly update` installs newer releases later; the TUI shows when one is out.
 
+### SSH gateway
+
+The gateway takes people's SSH connections, lets them approve each one in the browser, records the
+session and connects them to the host. It is one program, `certifly-gateway`, and can run on a
+different server than certifly, such as your jump host. It needs to reach certifly over HTTPS and your
+hosts over SSH; certifly never connects to it.
+
+Add the gateway in certifly under SSH, Gateways, which shows its setup token once. Download
+`certifly-gateway` from the release and run on its server:
+
+```sh
+sudo ./certifly-gateway install --server https://certifly.example.com <setup token>
+```
+
+It listens on port 2222, so the server's own SSH access stays as it is. Its keys are in
+`/var/lib/certifly-gateway`. The image `ghcr.io/onesrvnet/certifly-gateway` does the same with
+`CERTIFLY_SERVER` and `CERTIFLY_SETUP_TOKEN` set and a volume at that path.
+
+People connect with `ssh -p 2222 <login>+<host>@ssh.example.com`, or without a host to pick one from a
+list. `scp`, `sftp` and, where the host group allows it, `ssh -L` work the same way. Certificates and
+keys for hosts never reach their computers. If the gateway or certifly is down, nobody gets in this way: keep a separate
+emergency login on each host.
+
+A recording holds what the terminal showed, not what was typed. Of file transfers and forwarded ports it
+holds names, sizes and destinations, not contents. Commands without a terminal are recorded up to 16 MB.
+
+Recordings of SSH sessions are encrypted files in `/data/recordings` (`RECORDINGS_DIR`), which
+`compose.yml` puts on a volume. Back it up along with the database.
+
 ## Configuration
 
 Everything is configured through environment variables. [.env.sample](.env.sample) explains each
@@ -211,6 +254,7 @@ one. The important ones are:
 | `SECRET_KEY` | Signs sessions and encrypts small secrets. `openssl rand -hex 32` |
 | `CERTIFLY_MASTER_KEY` | Encrypts CA private keys. Must differ from `SECRET_KEY`. **Back it up offline.** |
 | `DATABASE_URL` | PostgreSQL connection string |
+| `RECORDINGS_DIR` | Directory for the encrypted recordings of SSH sessions |
 | `SETUP_TOKEN` | One-time token the first sign-in must present |
 | `SMTP_URL`, `SMTP_FROM` | Outgoing email for sign-in codes, invites and alerts |
 | `OIDC_*` | Optional single sign-on through your identity provider |

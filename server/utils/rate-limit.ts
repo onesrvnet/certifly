@@ -53,6 +53,10 @@ export const LIMITS = {
   issue: [60, 60],
   /** Hosts joining, asking for challenges and syncing, and public SSH files, per client address. Hosts sync every 15 minutes; rollouts come in bursts. */
   sshHost: [300, 60],
+  /** Gateways registering and signing in, per client address. */
+  sshGatewaySignIn: [30, 60],
+  /** Everything a signed-in gateway asks, per gateway. It polls for every person who is waiting for an approval and sends a part of each recording every few seconds. */
+  sshGateway: [12_000, 60],
   /** Command-line sign-ins starting and polling, per client address. */
   cliLogin: [120, 60],
   /** Security key registrations started and uploaded, per command-line session. */

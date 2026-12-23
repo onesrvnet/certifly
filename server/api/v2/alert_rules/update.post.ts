@@ -12,7 +12,7 @@ export default defineRpc(
   z.object({
     id: z.uuid(),
     name: z.string().max(100).optional(),
-    event: z.enum(['expiring', 'issued', 'revoked', 'ca_expiring', 'crl_failed', 'ssh_host_expiring']).optional(),
+    event: z.enum(['expiring', 'issued', 'revoked', 'ca_expiring', 'crl_failed']).optional(),
     ca_ids: z.array(z.uuid()).max(100).optional(),
     template_ids: z.array(z.uuid()).max(100).optional(),
     include_imported: z.boolean().optional(),

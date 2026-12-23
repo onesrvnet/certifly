@@ -70,6 +70,8 @@ const schema = z
     /** Disable rate limits (trusted setups). */
     RATE_LIMITS_DISABLED: flag,
     SETUP_TOKEN: optional(z.string()),
+    /** Directory for the encrypted recordings of SSH sessions. Every process with this database needs the same one. */
+    RECORDINGS_DIR: z.string().trim().min(1).default('.data/recordings'),
     PKI_BASE_URL: optional(z.url()),
     /** Port certifly connects to when it validates an ACME http-01 challenge. */
     ACME_HTTP01_PORT: z.coerce.number().int().min(1).max(65535).default(80),

@@ -1,20 +1,24 @@
 <script setup lang="ts">
-import type { SshCa } from '~/types/api'
+import type { SshGateway } from '~/types/api'
 
 /**
- * Everything a host group sets, in three cards: general (name, slug, CA, host names), user
- * certificates (lifetimes, key policy, options) and host certificates (lifetime). Messages for
- * fields the server refused show next to those fields.
+ * Everything a host group sets, in three cards: general (name, slug, host names), gateway (which
+ * one, how long an approval counts, recording) and access (keys, terminal, forwarding, forced
+ * command, addresses). Messages for fields the server refused show next to those fields.
  */
 const form = defineModel<HostGroupFormState>({ required: true })
 const props = defineProps<{
-  cas: SshCa[]
   mode: 'create' | 'edit'
   errors?: Partial<Record<HostGroupField, string>>
   problems?: string[]
   disabled?: boolean
 }>()
 const { t } = useI18n()
+const rpc = useRpc()
+
+const NO_GATEWAY = 'none'
+const { data: gateways } = await useAsyncData('ssh-host-group-gateways', async () => (await rpc('ssh_gateways.list', { limit: 200 })).data, { default: () => [] as SshGateway[] })
+const gatewayId = computed({ get: () => form.value.gateway_id || NO_GATEWAY, set: (value: string) => (form.value.gateway_id = value === NO_GATEWAY ? '' : value) })
 
 const error = (field: HostGroupField) => props.errors?.[field]
 
@@ -27,11 +31,9 @@ watch(
   },
 )
 
-const FORWARDING = [
+const EXTENSIONS = [
   { value: 'permit-pty', label: 'ssh.extensions.pty' },
   { value: 'permit-port-forwarding', label: 'ssh.extensions.port' },
-  { value: 'permit-X11-forwarding', label: 'ssh.extensions.x11' },
-  { value: 'permit-agent-forwarding', label: 'ssh.extensions.agent' },
 ] as const
 const setExtension = (value: string, on: boolean | 'indeterminate') => {
   const rest = form.value.user_extensions.filter((e) => e !== value)
@@ -41,8 +43,6 @@ const setExtension = (value: string, on: boolean | 'indeterminate') => {
 const PATTERN = /^(\*\*?\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/
 const checkPattern = (value: string) => (PATTERN.test(value) ? null : t('sshHostGroups.form.invalidPattern'))
 const checkAddress = (value: string) => (/^[0-9a-f:.]+(\/\d{1,3})?$/i.test(value) ? null : t('sshHostGroups.form.invalidAddress'))
-
-const ttlError = computed(() => error('ttl') ?? (form.value.user_ttl_default_hours > form.value.user_ttl_max_hours ? t('sshHostGroups.form.defaultAboveMax') : undefined))
 </script>
 
 <template>
@@ -61,17 +61,6 @@ const ttlError = computed(() => error('ttl') ?? (form.value.user_ttl_default_hou
           <Input id="hg-slug" v-model="form.slug" maxlength="64" required :disabled="disabled || mode === 'edit'" pattern="[a-z0-9](?:[a-z0-9\-]{0,62}[a-z0-9])?" class="font-mono" @input="slugEdited = true" />
           <FieldError v-if="error('slug')">{{ error('slug') }}</FieldError>
         </Field>
-        <Field :data-invalid="!!error('ssh_ca_id') || undefined">
-          <FieldLabel for="hg-ca">{{ t('sshHostGroups.form.ca') }}</FieldLabel>
-          <p v-if="!cas.length" class="text-sm text-muted-foreground">{{ t('sshHostGroups.form.noCas') }}</p>
-          <Select v-else v-model="form.ssh_ca_id" :disabled="disabled || mode === 'edit'">
-            <SelectTrigger id="hg-ca" class="w-full"><SelectValue :placeholder="t('sshHostGroups.form.caPlaceholder')" /></SelectTrigger>
-            <SelectContent>
-              <SelectItem v-for="ca in cas" :key="ca.id" :value="ca.id">{{ ca.name }}</SelectItem>
-            </SelectContent>
-          </Select>
-          <FieldError v-if="error('ssh_ca_id')">{{ error('ssh_ca_id') }}</FieldError>
-        </Field>
         <ChipInput
           id="hg-patterns"
           v-model="form.host_patterns"
@@ -88,29 +77,43 @@ const ttlError = computed(() => error('ttl') ?? (form.value.user_ttl_default_hou
       </FieldGroup>
     </FormCard>
 
-    <FormCard :title="t('sshHostGroups.form.sections.user')">
+    <FormCard :title="t('sshHostGroups.form.sections.gateway')">
       <FieldGroup>
-        <div class="grid gap-4 sm:grid-cols-2">
-          <Field :data-invalid="!!ttlError || undefined">
-            <div class="flex items-center gap-1.5">
-              <FieldLabel for="hg-ttl-default">{{ t('sshHostGroups.form.ttlDefault') }}</FieldLabel>
-              <InfoTip :text="t('sshHostGroups.form.ttlTip')" />
-            </div>
-            <div class="flex items-center gap-2">
-              <Input id="hg-ttl-default" v-model.number="form.user_ttl_default_hours" type="number" min="0.1" :max="SSH_USER_TTL_MAX_HOURS" step="any" required :disabled="disabled" class="w-28" />
-              <span class="text-sm text-muted-foreground">{{ t('ssh.units.hours') }}</span>
-            </div>
-          </Field>
-          <Field :data-invalid="!!ttlError || undefined">
-            <FieldLabel for="hg-ttl-max">{{ t('sshHostGroups.form.ttlMax') }}</FieldLabel>
-            <div class="flex items-center gap-2">
-              <Input id="hg-ttl-max" v-model.number="form.user_ttl_max_hours" type="number" min="0.1" :max="SSH_USER_TTL_MAX_HOURS" step="any" required :disabled="disabled" class="w-28" />
-              <span class="text-sm text-muted-foreground">{{ t('ssh.units.hours') }}</span>
-            </div>
-          </Field>
+        <Field>
+          <div class="flex items-center gap-1.5">
+            <FieldLabel for="hg-gateway">{{ t('sshHostGroups.form.gateway') }}</FieldLabel>
+            <InfoTip :text="t('sshHostGroups.form.gatewayTip')" />
+          </div>
+          <Select v-model="gatewayId" :disabled="disabled">
+            <SelectTrigger id="hg-gateway" class="w-full"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem :value="NO_GATEWAY">{{ t('sshHostGroups.form.noGateway') }}</SelectItem>
+              <SelectItem v-for="gateway in gateways" :key="gateway.id" :value="gateway.id">{{ gateway.name }}</SelectItem>
+            </SelectContent>
+          </Select>
+        </Field>
+        <Field>
+          <div class="flex items-center gap-1.5">
+            <FieldLabel for="hg-approval">{{ t('sshHostGroups.form.approval') }}</FieldLabel>
+            <InfoTip :text="t('sshHostGroups.form.approvalTip')" />
+          </div>
+          <div class="flex items-center gap-2">
+            <Input id="hg-approval" v-model.number="form.approval_hours" type="number" min="0" max="24" step="any" required :disabled="disabled" class="w-28" />
+            <span class="text-sm text-muted-foreground">{{ t('ssh.units.hours') }}</span>
+          </div>
+        </Field>
+        <div class="flex items-center gap-1.5">
+          <Label for="hg-record" class="font-normal">
+            <Checkbox id="hg-record" v-model="form.record_sessions" :disabled="disabled" />
+            {{ t('sshHostGroups.form.record') }}
+          </Label>
+          <InfoTip :text="t('sshHostGroups.form.recordTip')" />
         </div>
-        <FieldError v-if="ttlError" class="-mt-2">{{ ttlError }}</FieldError>
+      </FieldGroup>
+    </FormCard>
 
+    <FormCard :title="t('sshHostGroups.form.sections.access')">
+      <FieldGroup>
         <Field>
           <div class="flex items-center gap-1.5">
             <FieldLabel>{{ t('sshHostGroups.form.keyPolicy') }}</FieldLabel>
@@ -127,7 +130,7 @@ const ttlError = computed(() => error('ttl') ?? (form.value.user_ttl_default_hou
         <Field>
           <FieldLabel>{{ t('sshHostGroups.form.allow') }}</FieldLabel>
           <div class="grid gap-2 sm:grid-cols-2">
-            <Label v-for="option in FORWARDING" :key="option.value" class="font-normal">
+            <Label v-for="option in EXTENSIONS" :key="option.value" class="font-normal">
               <Checkbox :model-value="form.user_extensions.includes(option.value)" :disabled="disabled" @update:model-value="setExtension(option.value, $event)" />
               {{ t(option.label) }}
             </Label>
@@ -154,22 +157,6 @@ const ttlError = computed(() => error('ttl') ?? (form.value.user_ttl_default_hou
           :disabled="disabled"
           mono
         />
-      </FieldGroup>
-    </FormCard>
-
-    <FormCard :title="t('sshHostGroups.form.sections.host')">
-      <FieldGroup>
-        <Field :data-invalid="!!error('host_ttl') || undefined">
-          <div class="flex items-center gap-1.5">
-            <FieldLabel for="hg-host-ttl">{{ t('sshHostGroups.form.hostTtl') }}</FieldLabel>
-            <InfoTip :text="t('sshHostGroups.form.hostTtlTip')" />
-          </div>
-          <div class="flex items-center gap-2">
-            <Input id="hg-host-ttl" v-model.number="form.host_ttl_days" type="number" min="0.042" max="365" step="any" required :disabled="disabled" class="w-28" />
-            <span class="text-sm text-muted-foreground">{{ t('ssh.units.days') }}</span>
-          </div>
-          <FieldError v-if="error('host_ttl')">{{ error('host_ttl') }}</FieldError>
-        </Field>
       </FieldGroup>
     </FormCard>
   </div>

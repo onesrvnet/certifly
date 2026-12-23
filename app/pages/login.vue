@@ -135,7 +135,7 @@ onBeforeUnmount(() => passkeys.cancel())
         <AlertDescription>{{ loginError }}</AlertDescription>
       </Alert>
 
-      <AuthProviderButtons v-if="oidc" :name="oidc.display_name" :setup-token="needsSetup ? setupToken.trim() : undefined" :separator="emailEnabled || tokenSetup" />
+      <AuthProviderButtons v-if="oidc" :name="oidc.display_name" :setup-token="needsSetup ? setupToken.trim() : undefined" :redirect="safeRedirect(route.query.redirect)" :separator="emailEnabled || tokenSetup" />
 
       <p v-if="setupMethod === 'unavailable'" class="text-sm text-muted-foreground">{{ t('auth.noSetupMethod') }}</p>
 

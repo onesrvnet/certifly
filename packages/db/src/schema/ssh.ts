@@ -1,32 +1,33 @@
 import { sql } from 'drizzle-orm'
-import { bigint, boolean, index, integer, pgEnum, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
+import { boolean, index, integer, pgEnum, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
 import { bytea, id, timestamps } from './columns'
+import { sshGateways } from './ssh-gateways'
 import { users } from './users'
 
 /*
- * SSH certificate authorities, host groups, hosts and the certificates certifly signs for
- * them. One SSH CA key signs both user and host certificates. certifly only ever signs public
- * keys; private keys of users and hosts never reach it.
+ * The keys certifly signs the SSH gateways' certificates with, host groups, hosts, access rules
+ * and people's security keys. certifly only ever signs public keys; private keys of users and
+ * hosts never reach it.
  */
 
 export const sshCaSource = pgEnum('ssh_ca_source', ['generated', 'imported'])
 export const sshKeyPolicy = pgEnum('ssh_key_policy', ['any', 'sk', 'sk_attested'])
-export const sshCertificateKind = pgEnum('ssh_certificate_kind', ['user', 'host'])
 export const cliLoginStatus = pgEnum('cli_login_status', ['pending', 'approved', 'denied'])
 export const groupMemberSource = pgEnum('group_member_source', ['manual', 'oidc'])
 
+/**
+ * The SSH CA's keys. Hosts trust all of them; the one activated last signs (the oldest one while
+ * none was). A second row exists only while the key is being replaced.
+ */
 export const sshCas = pgTable('ssh_cas', {
   id: id(),
-  /** Part of the public `.pub` and `.krl` URLs, so it never changes. */
-  slug: text().notNull().unique(),
-  name: text().notNull(),
-  description: text().notNull().default(''),
   /** `ed25519`, `ecdsa-p256` or `rsa-4096`. */
   key_algorithm: text().notNull(),
   source: sshCaSource().notNull(),
   /** The CA public key as an authorized_keys line. */
   public_key: text().notNull(),
   fingerprint: text().notNull(),
+  activated_at: timestamp({ withTimezone: true }),
   ...timestamps,
 })
 
@@ -56,7 +57,7 @@ export const sshCaKeys = pgTable(
   (t) => [uniqueIndex('ssh_ca_keys_ca_idx').on(t.ssh_ca_id), index('ssh_ca_keys_kek_idx').on(t.kek_id)],
 )
 
-/** Rules and defaults for a set of hosts. The slug is the first part of every principal (`prod:root`). */
+/** Rules for a set of hosts. */
 export const sshHostGroups = pgTable(
   'ssh_host_groups',
   {
@@ -64,23 +65,25 @@ export const sshHostGroups = pgTable(
     slug: text().notNull().unique(),
     name: text().notNull(),
     description: text().notNull().default(''),
-    ssh_ca_id: uuid()
-      .notNull()
-      .references(() => sshCas.id),
     /** Domain patterns a host's names must match, e.g. `*.prod.corp`. */
     host_patterns: text().array().notNull().default([]),
-    user_ttl_default_seconds: integer().notNull(),
-    user_ttl_max_seconds: integer().notNull(),
-    /** OpenSSH extension names, e.g. `permit-pty`. */
+    /** What a session may do, as OpenSSH extension names: `permit-pty`, `permit-port-forwarding`. */
     user_extensions: text().array().notNull().default([]),
     force_command: text(),
-    /** Addresses and CIDRs for the `source-address` critical option. */
+    /** Addresses and CIDRs people may connect to the gateway from; empty for anywhere. */
     source_address: text().array().notNull().default([]),
     key_policy: sshKeyPolicy().notNull().default('any'),
-    host_ttl_seconds: integer().notNull(),
+    /** The gateway people reach these hosts through; null while they are not behind one. */
+    gateway_id: uuid().references(() => sshGateways.id, { onDelete: 'set null' }),
+    /**
+     * How long an approval in the browser also covers new sessions of the same person with the
+     * same key from the same address. 0 asks for every session.
+     */
+    approval_ttl_seconds: integer().notNull().default(0),
+    record_sessions: boolean().notNull().default(true),
     ...timestamps,
   },
-  (t) => [index('ssh_host_groups_ca_idx').on(t.ssh_ca_id)],
+  (t) => [index('ssh_host_groups_gateway_idx').on(t.gateway_id)],
 )
 
 /** Groups of people, managed in certifly; provider group names map members in at OIDC sign-in. */
@@ -142,8 +145,16 @@ export const sshHosts = pgTable(
       .notNull()
       .references(() => sshHostGroups.id),
     hostnames: text().array().notNull(),
+    /** Where the gateway connects to; the first host name when null. */
+    address: text(),
+    port: integer().notNull().default(22),
+    /** Overrides the host group's setting. */
+    record_sessions: boolean(),
     /** Host public keys as `<type> <base64>` lines. */
     public_keys: text().array().notNull(),
+    /** Accounts of the operating system, reported when the host joined. Nobody gets one as their own username. */
+    system_accounts: text().array().notNull().default([]),
+    /** The last time it joined or a session was opened on it. */
     last_seen_at: timestamp({ withTimezone: true }),
     created_by_user_id: uuid().references(() => users.id, { onDelete: 'set null' }),
     ...timestamps,
@@ -170,77 +181,6 @@ export const sshJoinTokens = pgTable(
   },
   (t) => [index('ssh_join_tokens_group_idx').on(t.host_group_id)],
 )
-
-/** A nonce a host signs to prove it holds one of its registered keys. Single use, five minutes. */
-export const sshHostChallenges = pgTable(
-  'ssh_host_challenges',
-  {
-    id: id(),
-    host_id: uuid()
-      .notNull()
-      .references(() => sshHosts.id, { onDelete: 'cascade' }),
-    nonce_hash: text().notNull().unique(),
-    expires_at: timestamp({ withTimezone: true }).notNull(),
-    used_at: timestamp({ withTimezone: true }),
-    created_at: timestamp({ withTimezone: true }).notNull().defaultNow(),
-  },
-  (t) => [index('ssh_host_challenges_host_idx').on(t.host_id)],
-)
-
-/** User and host certificates certifly has signed. The certificate line is the source of truth. */
-export const sshCertificates = pgTable(
-  'ssh_certificates',
-  {
-    id: id(),
-    ssh_ca_id: uuid()
-      .notNull()
-      .references(() => sshCas.id),
-    kind: sshCertificateKind().notNull(),
-    /** Random, 63 bits, unique per CA. */
-    serial: bigint({ mode: 'bigint' }).notNull(),
-    key_id: text().notNull(),
-    principals: text().array().notNull(),
-    /** The certified public key, as `<type> <base64>`. */
-    public_key: text().notNull(),
-    fingerprint: text().notNull(),
-    certificate: text().notNull(),
-    valid_after: timestamp({ withTimezone: true }).notNull(),
-    valid_before: timestamp({ withTimezone: true }).notNull(),
-    host_group_id: uuid().references(() => sshHostGroups.id, { onDelete: 'set null' }),
-    /** The person a user certificate is for. */
-    user_id: uuid().references(() => users.id, { onDelete: 'set null' }),
-    /** Who asked for it, when that is someone else (an operator signing for a person). */
-    requested_by_user_id: uuid().references(() => users.id, { onDelete: 'set null' }),
-    host_id: uuid().references(() => sshHosts.id, { onDelete: 'set null' }),
-    /**
-     * The machine whose CLI asked for a user certificate (its host name); null when signed on the
-     * web or with an API key. A newer certificate from the same machine supersedes the older one.
-     */
-    machine: text(),
-    /** The key was proven to be a genuine hardware key at signing time. */
-    attested: boolean().notNull().default(false),
-    revoked_at: timestamp({ withTimezone: true }),
-    revocation_reason: text(),
-    ...timestamps,
-  },
-  (t) => [
-    uniqueIndex('ssh_certificates_serial_idx').on(t.ssh_ca_id, t.serial),
-    index('ssh_certificates_user_idx').on(t.user_id, t.created_at),
-    index('ssh_certificates_host_idx').on(t.host_id, t.created_at),
-    index('ssh_certificates_group_idx').on(t.host_group_id),
-    index('ssh_certificates_created_idx').on(t.created_at, t.id),
-  ],
-)
-
-/** The binary OpenSSH revocation list of one SSH CA, rebuilt with every revocation. */
-export const sshKrls = pgTable('ssh_krls', {
-  ssh_ca_id: uuid()
-    .primaryKey()
-    .references(() => sshCas.id, { onDelete: 'cascade' }),
-  version: bigint({ mode: 'bigint' }).notNull(),
-  krl: bytea().notNull(),
-  generated_at: timestamp({ withTimezone: true }).notNull(),
-})
 
 /** A command-line sign-in waiting for the person to approve it in the browser. */
 export const cliLogins = pgTable(
@@ -288,7 +228,7 @@ export const cliSessions = pgTable(
 /**
  * Security keys (YubiKeys) a person registered for SSH, approved in the browser. Host groups
  * that require a security key only sign these. A fingerprint is registered once: a revoked key
- * stays here, so it cannot be registered again.
+ * stays here, so only restoring it brings it back.
  */
 export const sshSecurityKeys = pgTable(
   'ssh_security_keys',

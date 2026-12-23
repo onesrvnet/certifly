@@ -3,8 +3,8 @@ import type { KeyvaultConfig } from './config'
 import { KeyvaultError } from './errors'
 import { ENVELOPE_ALG, type EncryptedKeyRecord } from './types'
 
-const IV_BYTES = 12
-const TAG_BYTES = 16
+export const IV_BYTES = 12
+export const TAG_BYTES = 16
 const DEK_BYTES = 32
 const MAX_BINDING = 512
 
@@ -16,17 +16,17 @@ export function bindingBytes(binding: string): Uint8Array<ArrayBuffer> {
   return new TextEncoder().encode(binding)
 }
 
-function randomBytes(length: number): Uint8Array<ArrayBuffer> {
+export function randomBytes(length: number): Uint8Array<ArrayBuffer> {
   return crypto.getRandomValues(new Uint8Array(length))
 }
 
 /** AES-GCM output is ciphertext || tag; the record keeps them in separate columns. */
-async function gcmEncrypt(key: CryptoKey, iv: Uint8Array<ArrayBuffer>, aad: Uint8Array<ArrayBuffer>, plaintext: Uint8Array<ArrayBuffer>) {
+export async function gcmEncrypt(key: CryptoKey, iv: Uint8Array<ArrayBuffer>, aad: Uint8Array<ArrayBuffer>, plaintext: Uint8Array<ArrayBuffer>) {
   const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad, tagLength: TAG_BYTES * 8 }, key, plaintext))
   return { ciphertext: sealed.slice(0, sealed.byteLength - TAG_BYTES), tag: sealed.slice(sealed.byteLength - TAG_BYTES) }
 }
 
-async function gcmDecrypt(key: CryptoKey, iv: Uint8Array, aad: Uint8Array<ArrayBuffer>, ciphertext: Uint8Array, tag: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
+export async function gcmDecrypt(key: CryptoKey, iv: Uint8Array, aad: Uint8Array<ArrayBuffer>, ciphertext: Uint8Array, tag: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
   const sealed = new Uint8Array(ciphertext.byteLength + tag.byteLength)
   sealed.set(ciphertext)
   sealed.set(tag, ciphertext.byteLength)
@@ -37,7 +37,7 @@ async function gcmDecrypt(key: CryptoKey, iv: Uint8Array, aad: Uint8Array<ArrayB
   }
 }
 
-function importDek(raw: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
+export function importDek(raw: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
   return crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt'])
 }
 
@@ -56,6 +56,9 @@ function checkRecord(record: EncryptedKeyRecord): void {
   if (!ok) throw new KeyvaultError('invalid_record', 'The key record is malformed')
 }
 
+/** The wrapped half of a record. */
+type WrappedDek = Pick<EncryptedKeyRecord, 'kek_id' | 'wrapped_dek' | 'dek_iv' | 'dek_tag'>
+
 async function wrapDek(config: KeyvaultConfig, dek: Uint8Array<ArrayBuffer>, aad: Uint8Array<ArrayBuffer>) {
   const dek_iv = randomBytes(IV_BYTES)
   const { ciphertext: wrapped_dek, tag: dek_tag } = await gcmEncrypt(config.currentKek(), dek_iv, aad, dek)
@@ -63,10 +66,29 @@ async function wrapDek(config: KeyvaultConfig, dek: Uint8Array<ArrayBuffer>, aad
 }
 
 /** Returns the raw DEK; the caller must wipe it. */
-async function unwrapDek(config: KeyvaultConfig, record: EncryptedKeyRecord, aad: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
+export async function unwrapDek(config: KeyvaultConfig, record: WrappedDek, aad: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
   const kek = config.kek(record.kek_id)
   if (!kek) throw new KeyvaultError('unknown_kek', 'The key record was wrapped with a master key that is not configured')
   return gcmDecrypt(kek, record.dek_iv, aad, record.wrapped_dek, record.dek_tag)
+}
+
+/** A fresh DEK that exists only wrapped once this returns. */
+export async function newWrappedDek(config: KeyvaultConfig, aad: Uint8Array<ArrayBuffer>): Promise<WrappedDek> {
+  const dek = randomBytes(DEK_BYTES)
+  try {
+    return await wrapDek(config, dek, aad)
+  } finally {
+    wipe(dek)
+  }
+}
+
+export async function rewrapDek(config: KeyvaultConfig, record: WrappedDek, aad: Uint8Array<ArrayBuffer>): Promise<WrappedDek> {
+  const dek = await unwrapDek(config, record, aad)
+  try {
+    return await wrapDek(config, dek, aad)
+  } finally {
+    wipe(dek)
+  }
 }
 
 /** Encrypts a PKCS#8 key under a fresh DEK. The caller still owns (and wipes) `pkcs8`. */
@@ -101,13 +123,7 @@ export async function open(config: KeyvaultConfig, record: EncryptedKeyRecord, b
  */
 export async function rewrap(config: KeyvaultConfig, record: EncryptedKeyRecord, binding: string): Promise<EncryptedKeyRecord> {
   checkRecord(record)
-  const aad = bindingBytes(binding)
-  const dek = await unwrapDek(config, record, aad)
-  try {
-    // The GCM tag on the old wrapping already proves the DEK is genuine, so the key itself
-    // is never decrypted here.
-    return { ...record, ...(await wrapDek(config, dek, aad)) }
-  } finally {
-    wipe(dek)
-  }
+  // The GCM tag on the old wrapping already proves the DEK is genuine, so the key itself is
+  // never decrypted here.
+  return { ...record, ...(await rewrapDek(config, record, bindingBytes(binding))) }
 }

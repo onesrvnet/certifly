@@ -4,8 +4,7 @@ import { toast } from 'vue-sonner'
 import type { Group, SshAccessRule } from '~/types/api'
 
 /**
- * Add or edit an access rule of a host group: which group may log in, as which local users. The
- * principals the certificates will carry show live below the logins.
+ * Add or edit an access rule of a host group: which group may log in, as which local users.
  */
 const open = defineModel<boolean>('open', { default: false })
 const props = defineProps<{
@@ -27,7 +26,6 @@ const ownUsername = ref(false)
 const formError = ref('')
 
 const available = computed(() => props.groups.filter((g) => !props.takenGroupIds.includes(g.id) || g.id === props.rule?.group.id))
-const principals = computed(() => [...rulePrincipals(props.hostGroup.slug, logins.value), ...(ownUsername.value ? [`${props.hostGroup.slug}:~${t('sshRules.dialog.ownPrincipal')}`] : [])])
 const ready = computed(() => !!groupId.value && (logins.value.length > 0 || ownUsername.value))
 const checkLogin = (value: string) => (LOGIN.test(value) ? null : t('sshRules.dialog.invalidLogin'))
 
@@ -79,13 +77,6 @@ const submit = useAction(async () => {
             <div class="flex items-center gap-1.5">
               <FieldLabel for="rule-own" class="font-normal">{{ t('sshRules.dialog.ownUsername') }}</FieldLabel>
               <InfoTip :text="t('sshRules.dialog.ownUsernameTip')" />
-            </div>
-          </Field>
-          <Field>
-            <FieldLabel>{{ t('sshRules.dialog.principals') }}</FieldLabel>
-            <div class="flex min-h-6 flex-wrap gap-1.5">
-              <Badge v-for="principal in principals" :key="principal" variant="secondary" class="font-mono text-xs">{{ principal }}</Badge>
-              <span v-if="!principals.length" class="text-sm text-muted-foreground">{{ t('sshRules.dialog.noPrincipals') }}</span>
             </div>
           </Field>
           <p v-if="formError" class="text-sm text-destructive" role="alert">{{ formError }}</p>

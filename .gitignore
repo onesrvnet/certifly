@@ -41,5 +41,6 @@ GEMINI.md
 docs/
 
 # Go CLI build output
-cli/certifly
+/cli/certifly
+/cli/certifly-gateway
 cli/dist/

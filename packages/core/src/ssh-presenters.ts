@@ -1,32 +1,34 @@
 import type { schema } from '@certifly/db'
 import type { CliLoginRow, CliSessionRow } from './cli-auth'
 import type { GroupRow } from './groups'
-import { type Actor, sshAccessPolicy, sshCaPolicy, sshCertificatePolicy, sshHostGroupPolicy, sshHostPolicy, sshJoinTokenPolicy, sshSecurityKeyPolicy } from './policies'
+import { sshSessionPolicy, sshGatewayPolicy, sshRecordingPolicy, sshUserKeyPolicy, type Actor, sshAccessPolicy, sshCaPolicy, sshHostGroupPolicy, sshHostPolicy, sshJoinTokenPolicy, sshSecurityKeyPolicy } from './policies'
 import type { HostGroupAccess, SshAccessRuleListRow } from './ssh-access'
-import type { SshCaRow } from './ssh-cas'
-import type { SshCertificateListRow, SshCertificateRow } from './ssh-certificates'
+import type { SshCaListRow } from './ssh-cas'
 import type { SshHostGroupListRow } from './ssh-host-groups'
 import { securityKeyModel, type SshSecurityKeyEnrollmentRow, type SshSecurityKeyListRow, type SshSecurityKeyRow } from './ssh-security-keys'
-import type { HostSync, SshHostListRow, SshJoinTokenListRow, SshJoinTokenRow } from './ssh-hosts'
+import type { SshGatewayRow } from './ssh-gateways'
+import type { SshRecordingRow } from './ssh-recordings'
+import type { SshKeyOwner, SshUserKeyRow } from './ssh-user-keys'
+import { sshSessionApprovalUrl, SSH_SESSION_POLL_SECONDS, type SshSessionListRow, type SshSessionRow, type SshSessionTarget } from './ssh-sessions'
+import type { Context } from './context'
+import type { SshHostListRow, SshJoinTokenListRow, SshJoinTokenRow } from './ssh-hosts'
 
 type UserRow = typeof schema.users.$inferSelect
 const iso = (date: Date | null) => date?.toISOString() ?? null
 
-export function presentSshCa(actor: Actor, ca: SshCaRow & { host_group_count?: number }) {
+export function presentSshCa(actor: Actor, ca: SshCaListRow) {
+  const can = sshCaPolicy.abilities(actor, undefined)
   return {
     id: ca.id,
-    slug: ca.slug,
-    name: ca.name,
-    description: ca.description,
+    /** `current` signs, `next` was added to take over, `previous` signed before. */
+    role: ca.role,
     key_algorithm: ca.key_algorithm,
     source: ca.source,
     public_key: ca.public_key,
     fingerprint: ca.fingerprint,
-    host_group_count: ca.host_group_count ?? 0,
-    public_key_url: `/api/pki/ssh/${ca.slug}.pub`,
-    krl_url: `/api/pki/ssh/${ca.slug}.krl`,
+    activated_at: iso(ca.activated_at),
     created_at: ca.created_at.toISOString(),
-    permissions: sshCaPolicy.abilities(actor, undefined),
+    permissions: { ...can, update: can.update && ca.role !== 'current', delete: can.delete && ca.role !== 'current' },
   }
 }
 
@@ -36,15 +38,14 @@ export function presentSshHostGroup(actor: Actor, group: SshHostGroupListRow) {
     slug: group.slug,
     name: group.name,
     description: group.description,
-    ca: { id: group.ca.id, slug: group.ca.slug, name: group.ca.name },
     host_patterns: group.host_patterns,
-    user_ttl_default_seconds: group.user_ttl_default_seconds,
-    user_ttl_max_seconds: group.user_ttl_max_seconds,
     user_extensions: group.user_extensions,
     force_command: group.force_command,
     source_address: group.source_address,
     key_policy: group.key_policy,
-    host_ttl_seconds: group.host_ttl_seconds,
+    gateway_id: group.gateway_id,
+    approval_ttl_seconds: group.approval_ttl_seconds,
+    record_sessions: group.record_sessions,
     host_count: group.host_count,
     rule_count: group.rule_count,
     created_at: group.created_at.toISOString(),
@@ -93,9 +94,12 @@ export function presentSshHost(actor: Actor, host: SshHostListRow) {
     name: host.name,
     host_group: host.host_group,
     hostnames: host.hostnames,
+    address: host.address,
+    port: host.port,
+    record_sessions: host.record_sessions,
     public_keys: host.public_keys,
     last_seen_at: iso(host.last_seen_at),
-    certificate: host.certificate ? { id: host.certificate.id, serial: host.certificate.serial.toString(), valid_before: host.certificate.valid_before.toISOString() } : null,
+    system_accounts: host.system_accounts,
     created_at: host.created_at.toISOString(),
     permissions: sshHostPolicy.abilities(actor, undefined),
   }
@@ -118,50 +122,6 @@ export function presentJoinToken(actor: Actor, token: SshJoinTokenListRow | (Ssh
   }
 }
 
-export function presentSshCertificate(actor: Actor, cert: SshCertificateRow | SshCertificateListRow) {
-  const detail = cert as Partial<SshCertificateListRow>
-  const now = Date.now()
-  return {
-    id: cert.id,
-    kind: cert.kind,
-    serial: cert.serial.toString(),
-    key_id: cert.key_id,
-    principals: cert.principals,
-    fingerprint: cert.fingerprint,
-    public_key: cert.public_key,
-    certificate: cert.certificate,
-    valid_after: cert.valid_after.toISOString(),
-    valid_before: cert.valid_before.toISOString(),
-    status: (cert.revoked_at ? 'revoked' : cert.valid_before.getTime() <= now ? 'expired' : 'active') as 'revoked' | 'expired' | 'active',
-    attested: cert.attested,
-    ssh_ca_id: cert.ssh_ca_id,
-    host_group: detail.host_group ?? (cert.host_group_id ? { id: cert.host_group_id } : null),
-    user: detail.user ?? (cert.user_id ? { id: cert.user_id } : null),
-    host: detail.host ?? (cert.host_id ? { id: cert.host_id } : null),
-    requested_by_user_id: cert.requested_by_user_id,
-    revoked_at: iso(cert.revoked_at),
-    revocation_reason: cert.revocation_reason,
-    created_at: cert.created_at.toISOString(),
-    permissions: {
-      read: sshCertificatePolicy.can(actor, 'read', cert),
-      revoke: sshCertificatePolicy.can(actor, 'revoke', cert) && !cert.revoked_at && cert.valid_before.getTime() > now,
-    },
-  }
-}
-
-/** What `ssh_user_certificates.sign` returns. */
-export function presentSignedUserCertificate(cert: SshCertificateRow) {
-  return {
-    id: cert.id,
-    certificate: cert.certificate,
-    serial: cert.serial.toString(),
-    key_id: cert.key_id,
-    principals: cert.principals,
-    valid_after: cert.valid_after.toISOString(),
-    valid_before: cert.valid_before.toISOString(),
-  }
-}
-
 /** What `ssh_access.get` returns. */
 export function presentSshAccess(user: { id: string }, username: string, access: HostGroupAccess[]) {
   return {
@@ -171,13 +131,11 @@ export function presentSshAccess(user: { id: string }, username: string, access:
       slug: a.host_group.slug,
       name: a.host_group.name,
       logins: a.logins,
-      principals: a.principals,
       key_policy: a.host_group.key_policy,
-      default_ttl_seconds: a.host_group.user_ttl_default_seconds,
-      max_ttl_seconds: a.host_group.user_ttl_max_seconds,
       extensions: a.host_group.user_extensions,
       host_patterns: a.host_group.host_patterns,
-      ca: { id: a.ca.id, slug: a.ca.slug, name: a.ca.name, public_key: a.ca.public_key },
+      /** Where people connect to; null when no gateway serves this host group. */
+      gateway: a.gateway && { name: a.gateway.name, public_host: a.gateway.public_host, public_port: a.gateway.public_port, host_public_key: a.gateway.host_public_key },
     })),
   }
 }
@@ -191,10 +149,6 @@ export function presentReachableHost(row: { host: typeof schema.sshHosts.$inferS
     logins: row.logins,
     last_seen_at: iso(row.host.last_seen_at),
   }
-}
-
-export function presentHostSync(sync: HostSync) {
-  return sync
 }
 
 export function presentCliLogin(login: CliLoginRow) {
@@ -235,10 +189,10 @@ export function presentSshSecurityKey(actor: Actor, key: SshSecurityKeyListRow) 
     last_used_at: iso(key.last_used_at),
     revoked_at: iso(key.revoked_at),
     revoked_by: key.revoked_by,
-    active_certificates: key.active_certificates,
     permissions: {
       update: active && sshSecurityKeyPolicy.can(actor, 'update', key),
       revoke: active && sshSecurityKeyPolicy.can(actor, 'revoke', key),
+      restore: !!key.revoked_at && sshSecurityKeyPolicy.can(actor, 'restore', key),
     },
   }
 }
@@ -260,5 +214,124 @@ export function presentSshSecurityKeyEnrollment(enrollment: SshSecurityKeyEnroll
     model: securityKeyModel(enrollment.aaguid, enrollment.attested),
     attested: enrollment.attested,
     expires_at: enrollment.expires_at.toISOString(),
+  }
+}
+
+export function presentSshGateway(actor: Actor, gateway: SshGatewayRow, secret?: string) {
+  return {
+    id: gateway.id,
+    name: gateway.name,
+    public_host: gateway.public_host,
+    public_port: gateway.public_port,
+    source_addresses: gateway.source_addresses,
+    host_public_key: gateway.host_public_key,
+    enrolled: gateway.public_key !== null,
+    version: gateway.version,
+    last_seen_at: iso(gateway.last_seen_at),
+    setup_token_expires_at: gateway.setup_token_used_at ? null : iso(gateway.setup_token_expires_at),
+    created_at: gateway.created_at.toISOString(),
+    /** Only in the answer that creates the token. */
+    ...(secret ? { setup_token: secret } : {}),
+    permissions: sshGatewayPolicy.abilities(actor, undefined),
+  }
+}
+
+export function presentSshUserKey(actor: Actor, key: SshUserKeyRow) {
+  return {
+    id: key.id,
+    name: key.name,
+    public_key: key.public_key,
+    fingerprint: key.fingerprint,
+    last_used_at: iso(key.last_used_at),
+    revoked_at: iso(key.revoked_at),
+    created_at: key.created_at.toISOString(),
+    permissions: {
+      read: sshUserKeyPolicy.can(actor, 'read', key),
+      revoke: !key.revoked_at && sshUserKeyPolicy.can(actor, 'revoke', key),
+      restore: !!key.revoked_at && sshUserKeyPolicy.can(actor, 'restore', key),
+    },
+  }
+}
+
+export function presentSshSession(actor: Actor, session: SshSessionListRow) {
+  const over = (session.status === 'pending' || session.status === 'approved') && session.expires_at <= new Date()
+  return {
+    id: session.id,
+    status: over ? ('expired' as const) : session.status,
+    user: session.user ?? (session.user_id ? { id: session.user_id } : null),
+    host: { id: session.host_id, name: session.host_name },
+    gateway: { id: session.gateway_id, name: session.gateway_name },
+    login: session.login,
+    fingerprint: session.fingerprint,
+    source_ip: session.source_ip,
+    client_version: session.client_version,
+    recorded: session.recorded,
+    approved_at: iso(session.approved_at),
+    approved_by_session_id: session.approved_by_session_id,
+    started_at: iso(session.started_at),
+    end_requested_at: iso(session.end_requested_at),
+    ended_at: iso(session.ended_at),
+    end_reason: session.end_reason,
+    created_at: session.created_at.toISOString(),
+    permissions: sshSessionPolicy.abilities(actor, session),
+  }
+}
+
+export function presentSshRecording(actor: Actor, recording: SshRecordingRow) {
+  return {
+    id: recording.id,
+    session_id: recording.session_id,
+    kind: recording.kind,
+    size_bytes: recording.file_bytes,
+    finished_at: iso(recording.finished_at),
+    created_at: recording.created_at.toISOString(),
+    permissions: sshRecordingPolicy.abilities(actor, undefined),
+  }
+}
+
+/** What the approval page shows. */
+export function presentSshSessionRequest(session: SshSessionRow) {
+  return {
+    id: session.id,
+    status: session.status,
+    user_code: session.user_code,
+    host: { id: session.host_id, name: session.host_name },
+    login: session.login,
+    fingerprint: session.fingerprint,
+    source_ip: session.source_ip,
+    gateway: { id: session.gateway_id, name: session.gateway_name },
+    expires_at: session.expires_at.toISOString(),
+  }
+}
+
+/** The gateway's view of whose key it was shown. */
+export function presentSshKeyOwner(owner: SshKeyOwner | null) {
+  if (!owner) return null
+  return { user: { id: owner.user.id, name: owner.user.name }, security_key: owner.security_key }
+}
+
+/** The gateway's view of a session it asked for. */
+export function presentStartedSshSession(ctx: Context, session: SshSessionRow) {
+  const pending = session.status === 'pending'
+  return {
+    session_id: session.id,
+    status: session.status,
+    host_name: session.host_name,
+    login: session.login,
+    approval: pending ? { url: sshSessionApprovalUrl(ctx, session.id), user_code: session.user_code, interval_seconds: SSH_SESSION_POLL_SECONDS } : null,
+    expires_at: session.expires_at.toISOString(),
+  }
+}
+
+export function presentSshSessionTarget(target: SshSessionTarget) {
+  return {
+    session_id: target.session.id,
+    login: target.session.login,
+    recorded: target.session.recorded,
+    certificate: target.certificate,
+    address: target.address,
+    port: target.port,
+    host_public_keys: target.host_public_keys,
+    port_forwarding: target.port_forwarding,
   }
 }

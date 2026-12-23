@@ -2,6 +2,7 @@ import { boolean, index, integer, jsonb, pgEnum, pgTable, text, timestamp, uuid 
 import { id, timestamps } from './columns'
 
 export const alertChannelKind = pgEnum('alert_channel_kind', ['email', 'webhook'])
+/** `ssh_host_expiring` is no longer sent; it stays for the deliveries that were. */
 export const alertEvent = pgEnum('alert_event', ['expiring', 'issued', 'revoked', 'ca_expiring', 'crl_failed', 'ssh_host_expiring'])
 export const alertDeliveryStatus = pgEnum('alert_delivery_status', ['pending', 'sent', 'retrying', 'failed'])
 

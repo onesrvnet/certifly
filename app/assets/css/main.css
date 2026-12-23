@@ -5,6 +5,9 @@
 
 :root {
   --radius: 0.5rem;
+  /* A terminal is dark in both modes: programs pick their colours for that. */
+  --terminal: #14151a;
+  --terminal-foreground: #e4e5ea;
   /* Brand colour; the other brand files live in /brand at the repository root. */
   --brand: #5b47c9;
   --brand-foreground: #ffffff;
@@ -119,6 +122,7 @@
   --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
   --color-brand: var(--brand);
   --color-brand-soft: var(--brand-soft);
+  --color-terminal: var(--terminal);
   --color-brand-foreground: var(--brand-foreground);
   --color-success: var(--success);
   --color-success-foreground: var(--success-foreground);

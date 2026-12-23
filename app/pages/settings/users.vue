@@ -247,7 +247,11 @@ const revokeInvite = useAction(async () => {
           <DialogTitle>{{ t('sshSecurityKeys.title') }}</DialogTitle>
           <DialogDescription>{{ t('sshSecurityKeys.userDescription', { name: keysOf?.name ?? '' }) }}</DialogDescription>
         </DialogHeader>
-        <SshSecurityKeys v-if="keysOf" :user="keysOf" />
+        <template v-if="keysOf">
+          <SshSecurityKeys :user="keysOf" />
+          <h3 class="text-sm font-medium">{{ t('sshUserKeys.title') }}</h3>
+          <SshUserKeys :user="keysOf" />
+        </template>
       </DialogContent>
     </Dialog>
 

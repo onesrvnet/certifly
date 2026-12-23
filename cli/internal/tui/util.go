@@ -4,43 +4,48 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os/exec"
 	"strings"
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/onesrvnet/certifly/cli/internal/api"
-	"github.com/onesrvnet/certifly/cli/internal/sshconfig"
 )
 
-// fuzzy matches q as a subsequence of s; consecutive and word-start matches score higher.
-func fuzzy(q, s string) (int, bool) {
+// fuzzy matches q as a subsequence of s, both in lower case. Consecutive letters and starts of
+// words score higher. It returns the matched positions of the best way to match.
+func fuzzy(q, s string) (score int, at []int, ok bool) {
 	if q == "" {
-		return 0, true
+		return 0, nil, true
 	}
-	score, si, run := 0, 0, 0
-	for _, qc := range q {
-		found := false
-		for si < len(s) {
-			c := rune(s[si])
-			si++
-			if c == qc {
-				found = true
-				run++
-				score += 1 + run
-				if si == 1 || strings.ContainsRune(" .-_:", rune(s[si-2])) {
-					score += 3
-				}
-				break
+	for start := range len(s) {
+		if s[start] != q[0] {
+			continue
+		}
+		points, places, si := 0, []int(nil), start
+		for qi := range len(q) {
+			for si < len(s) && s[si] != q[qi] {
+				si++
 			}
-			run = 0
+			if si == len(s) {
+				// Starting later cannot match either.
+				return score, at, ok
+			}
+			points++
+			if si == 0 || strings.IndexByte(" .-_:", s[si-1]) >= 0 {
+				points += 4
+			}
+			if qi > 0 && places[qi-1] == si-1 {
+				points += 3
+			}
+			places = append(places, si)
+			si++
 		}
-		if !found {
-			return 0, false
+		if !ok || points > score {
+			score, at, ok = points, places, true
 		}
 	}
-	return score, true
+	return score, at, ok
 }
 
 // shortDuration prints 3h12m, 45m, 7d.
@@ -57,23 +62,36 @@ func shortDuration(d time.Duration) string {
 	}
 }
 
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
+// ago prints how long something is over.
+func ago(d time.Duration) string {
+	if d < time.Minute {
+		return "just now"
 	}
-	if n <= 1 {
-		return s[:n]
-	}
-	return s[:n-1] + "…"
+	return shortDuration(d) + " ago"
 }
+
+// lasted prints the length of a session: 40 s, 12 min, 3 h 12 min.
+func lasted(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%d s", max(int(d.Seconds()), 0))
+	case d < time.Hour:
+		return fmt.Sprintf("%d min", int(d.Minutes()))
+	default:
+		return fmt.Sprintf("%d h %d min", int(d.Hours()), int(d.Minutes())%60)
+	}
+}
+
+func truncate(s string, n int) string { return ansi.Truncate(s, max(n, 0), "…") }
 
 func isAuthError(err error) bool {
 	var apiErr *api.Error
 	return errors.As(err, &apiErr) && apiErr.Status == http.StatusUnauthorized
 }
 
-func sshCommand(host, login, hostGroup, socket string) (*exec.Cmd, error) {
-	return sshconfig.Command(host, login, hostGroup, socket)
-}
-
 func ansiWidth(s string) int { return ansi.StringWidth(s) }
+
+func serverHost(server string) string {
+	s := strings.TrimPrefix(strings.TrimPrefix(server, "https://"), "http://")
+	return strings.TrimSuffix(s, "/")
+}

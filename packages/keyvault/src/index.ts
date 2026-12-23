@@ -1,5 +1,6 @@
 export { allowedHashes, hashFor, isKeyAlgorithm } from './algorithms'
 export { KeyvaultConfig, kekId, loadKeyvaultConfig, parseMasterKey, type KeyvaultConfigInput } from './config'
+export { CHUNK_OVERHEAD, DataVault, type WrappedDataKey } from './data-keys'
 export { KeyvaultError, type KeyvaultErrorCode } from './errors'
 export { LocalKeyProvider } from './local-provider'
 export {

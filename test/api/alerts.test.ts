@@ -244,8 +244,8 @@ describe('alerts', async () => {
       return row?.attempts === 1 && row.status === 'retrying' ? row : null
     }, 'the first failed attempt')
     expect(first.last_error).toBe('HTTP 500: receiver is down')
-    const [job] = await query()`select state, retry_count from pgboss.job where name = 'alerts.deliver'`
-    expect(job).toMatchObject({ state: 'retry' })
+    // pg-boss hears of the failure a moment after the delivery is written down.
+    await waitFor(async () => (await query()`select state from pgboss.job where name = 'alerts.deliver'`)[0]?.state === 'retry', 'the job to wait for its retry')
 
     // Skip the backoff delay instead of waiting a minute; the worker takes the job again.
     await query()`update pgboss.job set start_after = now() where name = 'alerts.deliver' and state = 'retry'`

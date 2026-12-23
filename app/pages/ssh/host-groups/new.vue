@@ -1,9 +1,7 @@
 <script setup lang="ts">
 import { toast } from 'vue-sonner'
 
-import type { SshCa } from '~/types/api'
-
-/** Create a host group: name, CA and host names, then the rules for user and host certificates. */
+/** Create a host group: name and host names, its gateway, and the rules for logins. */
 definePageMeta({ titleKey: 'sshHostGroups.new.title', requires: ['instance', 'manage_ssh_host_groups'] })
 
 const { t } = useI18n()
@@ -15,25 +13,10 @@ useHead({ title: () => t('sshHostGroups.new.title') })
 // Keep focused fields clear of the sticky page header and save bar.
 useHead({ htmlAttrs: { style: 'scroll-padding: 5rem 0 5.5rem' } })
 
-const { data: cas } = await useAsyncData(
-  'ssh-host-group-cas',
-  async () => {
-    const all: SshCa[] = []
-    let cursor: string | undefined
-    do {
-      const res = await rpc('ssh_cas.list', { cursor, limit: 200 })
-      all.push(...res.data)
-      cursor = res.next_cursor ?? undefined
-    } while (cursor)
-    return all
-  },
-  { default: () => [] as SshCa[] },
-)
-
-const form = ref(emptyHostGroupForm(cas.value[0]?.id))
+const form = ref(emptyHostGroupForm())
 const errors = ref<Partial<Record<HostGroupField, string>>>({})
 const formError = ref('')
-const ready = computed(() => !!form.value.name.trim() && !!form.value.ssh_ca_id && /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/.test(form.value.slug))
+const ready = computed(() => !!form.value.name.trim() && /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/.test(form.value.slug))
 
 const submit = useAction(async () => {
   errors.value = {}
@@ -43,7 +26,6 @@ const submit = useAction(async () => {
       ...hostGroupSettings(form.value),
       name: form.value.name.trim(),
       slug: form.value.slug,
-      ssh_ca_id: form.value.ssh_ca_id,
     })
     toast.success(t('sshHostGroups.new.created', { name: res.data.name }))
     await router.push(`/ssh/host-groups/${res.data.id}`)
@@ -62,7 +44,7 @@ const submit = useAction(async () => {
       <Alert v-if="formError" class="border-danger/40 bg-danger-soft text-danger">
         <AlertDescription class="text-foreground">{{ formError }}</AlertDescription>
       </Alert>
-      <SshHostGroupForm v-model="form" :cas="cas" mode="create" :errors="errors" />
+      <SshHostGroupForm v-model="form" mode="create" :errors="errors" />
       <div class="sticky bottom-0 z-10 flex flex-wrap justify-end gap-2 border-t bg-background/95 py-3 backdrop-blur supports-[backdrop-filter]:bg-background/80">
         <Button type="button" variant="outline" as-child><NuxtLink to="/ssh/host-groups">{{ t('common.cancel') }}</NuxtLink></Button>
         <Button type="submit" :loading="submit.busy" :disabled="!ready">{{ t('sshHostGroups.new.submit') }}</Button>

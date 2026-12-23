@@ -1,7 +1,18 @@
-import type { CaKeyProvider } from '@certifly/core/context'
-import { type EncryptedKeyRecord, hashFor, type HashAlgorithm, type KeyAlgorithm, LocalKeyProvider, loadKeyvaultConfig, type Signer, type SignerOptions } from '@certifly/keyvault'
+import type { CaKeyProvider, DataVaultHandle } from '@certifly/core/context'
+import { DataVault, type EncryptedKeyRecord, hashFor, type HashAlgorithm, type KeyAlgorithm, type KeyvaultConfig, LocalKeyProvider, loadKeyvaultConfig, type Signer, type SignerOptions, type WrappedDataKey } from '@certifly/keyvault'
 
+let config: Promise<KeyvaultConfig> | undefined
 let provider: Promise<LocalKeyProvider> | undefined
+let vault: Promise<DataVault> | undefined
+
+/** The master key(s) from the environment, imported into WebCrypto once. */
+function keyvaultConfig(): Promise<KeyvaultConfig> {
+  config ??= (async () => {
+    const values = env()
+    return loadKeyvaultConfig({ master_key: values.CERTIFLY_MASTER_KEY!, previous_master_keys: values.CERTIFLY_MASTER_KEY_PREVIOUS, session_secret: values.SECRET_KEY })
+  })()
+  return config
+}
 
 /**
  * The CA key store, built from the master key(s) in the environment. Importing the keys into
@@ -9,16 +20,21 @@ let provider: Promise<LocalKeyProvider> | undefined
  * key operation waits for it.
  */
 export function keyProviderReady(): Promise<LocalKeyProvider> {
-  provider ??= (async () => {
-    const config = env()
-    const keyvault = await loadKeyvaultConfig({
-      master_key: config.CERTIFLY_MASTER_KEY!,
-      previous_master_keys: config.CERTIFLY_MASTER_KEY_PREVIOUS,
-      session_secret: config.SECRET_KEY,
-    })
-    return new LocalKeyProvider(keyvault)
-  })()
+  provider ??= keyvaultConfig().then((values) => new LocalKeyProvider(values))
   return provider
+}
+
+const dataVaultReady = () => (vault ??= keyvaultConfig().then((values) => new DataVault(values)))
+
+/** Like `deferredKeyProvider`, for the keys of recordings. */
+export function deferredDataVault(): DataVaultHandle {
+  return {
+    createKey: async (binding: string) => (await dataVaultReady()).createKey(binding),
+    sealChunk: async (key: WrappedDataKey, binding: string, index: number, plaintext: Uint8Array) => (await dataVaultReady()).sealChunk(key, binding, index, plaintext),
+    openChunk: async (key: WrappedDataKey, binding: string, index: number, sealed: Uint8Array) => (await dataVaultReady()).openChunk(key, binding, index, sealed),
+    needsRewrap: async (key: WrappedDataKey) => (await dataVaultReady()).needsRewrap(key),
+    rewrap: async (key: WrappedDataKey, binding: string) => (await dataVaultReady()).rewrap(key, binding),
+  }
 }
 
 /** A synchronous handle on the key store for the domain context; each call waits until it is loaded. */

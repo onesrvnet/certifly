@@ -2,6 +2,7 @@ import type { H3Event } from 'h3'
 import { getApiKeyUser } from '@certifly/core/api-keys'
 import { createSession, getSessionUser, revokeSession, SESSION_TTL_MS } from '@certifly/core/auth/sessions'
 import { CLI_TOKEN_PREFIX, getCliSessionUser } from '@certifly/core/cli-auth'
+import { getGatewayByToken } from '@certifly/core/ssh-gateways'
 import { AuthenticationError, AuthorizationError } from '@certifly/core/errors'
 import type { Actor } from '@certifly/core/policies'
 
@@ -36,8 +37,11 @@ export type SigninMethod = 'email' | 'passkey' | 'oidc' | 'setup_token'
 const CLI_ENDPOINTS: ReadonlySet<string> = new Set([
   '/api/v2/ssh_access/get',
   '/api/v2/ssh_hosts/reachable',
-  '/api/v2/ssh_user_certificates/sign',
   '/api/v2/cli_sessions/delete',
+  '/api/v2/ssh_sessions/list',
+  '/api/v2/ssh_sessions/end',
+  '/api/v2/ssh_user_keys/list',
+  '/api/v2/ssh_security_keys/list',
   '/api/v2/ssh_security_key_enrollments/start',
   '/api/v2/ssh_security_key_enrollments/submit',
   '/api/v2/ssh_security_key_enrollments/poll',
@@ -105,7 +109,7 @@ export async function getAuth(event: H3Event): Promise<Auth | null> {
     if (token.startsWith(CLI_TOKEN_PREFIX)) {
       // The one place a command-line token is accepted, so no route can forget to refuse it.
       if (!CLI_ENDPOINTS.has(new URL(event.path, 'http://localhost').pathname)) {
-        throw new AuthorizationError('This token can only be used by the command-line tool for signing in and certificates', 'cli_token_endpoint')
+        throw new AuthorizationError('This token can only be used by the command-line tool for signing in and SSH access', 'cli_token_endpoint')
       }
       const result = await getCliSessionUser(useContext(), token)
       auth = result ? await authOf(event, result.user, null, undefined, result.session.id) : null
@@ -142,6 +146,15 @@ export async function requireSession(event: H3Event) {
   const auth = await requireAuth(event)
   if (!auth.session) throw new AuthorizationError('Use a signed-in session for this')
   return { ...auth, session: auth.session }
+}
+
+/** The gateway behind the request's access token. Gateways can call nothing else, and nobody else can call this. */
+export async function requireGateway(event: H3Event) {
+  const header = getRequestHeader(event, 'authorization')
+  const gateway = header?.startsWith('Bearer ') ? await getGatewayByToken(useContext(), header.slice('Bearer '.length).trim()) : null
+  if (!gateway) throw new AuthenticationError('The gateway is not signed in', 'gateway_not_signed_in')
+  await limit(event, 'sshGateway', gateway.id)
+  return gateway
 }
 
 declare module 'h3' {

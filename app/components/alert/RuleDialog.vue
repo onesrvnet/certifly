@@ -14,7 +14,7 @@ const { t } = useI18n()
 const rpc = useRpc()
 const errorMessage = useErrorMessage()
 
-const EVENTS: AlertEventName[] = ['expiring', 'ca_expiring', 'ssh_host_expiring', 'issued', 'revoked', 'crl_failed']
+const EVENTS: AlertEventName[] = ['expiring', 'ca_expiring', 'issued', 'revoked', 'crl_failed']
 const name = ref('')
 const event = ref<AlertEventName>('expiring')
 const days = ref('30, 7, 1')
@@ -30,7 +30,7 @@ watch(open, (value) => {
   if (!value) return
   const rule = props.rule
   name.value = rule?.name ?? ''
-  event.value = rule?.event ?? 'expiring'
+  event.value = (rule?.event as AlertEventName | undefined) ?? 'expiring'
   days.value = rule?.days_before.length ? rule.days_before.join(', ') : '30, 7, 1'
   caIds.value = [...(rule?.ca_ids ?? [])]
   templateIds.value = [...(rule?.template_ids ?? [])]
@@ -39,7 +39,7 @@ watch(open, (value) => {
   enabled.value = rule?.enabled ?? true
 })
 
-const expiry = computed(() => event.value === 'expiring' || event.value === 'ca_expiring' || event.value === 'ssh_host_expiring')
+const expiry = computed(() => event.value === 'expiring' || event.value === 'ca_expiring')
 const aboutCertificates = computed(() => event.value === 'expiring' || event.value === 'issued' || event.value === 'revoked')
 const thresholds = computed(() => days.value.split(/[\s,;]+/).filter(Boolean).map(Number))
 const thresholdsValid = computed(() => !expiry.value || (thresholds.value.length > 0 && thresholds.value.every((n) => Number.isInteger(n) && n >= 1 && n <= 3650)))
@@ -56,7 +56,7 @@ const submit = useAction(async () => {
   const body = {
     name: name.value.trim(),
     event: event.value,
-    ca_ids: event.value === 'ssh_host_expiring' ? [] : caIds.value,
+    ca_ids: caIds.value,
     template_ids: aboutCertificates.value ? templateIds.value : [],
     include_imported: event.value === 'expiring' ? includeImported.value : false,
     days_before: expiry.value ? thresholds.value : [],
@@ -114,7 +114,7 @@ const submit = useAction(async () => {
               </Label>
             </div>
           </FieldSet>
-          <FieldSet v-if="event !== 'ssh_host_expiring'">
+          <FieldSet>
             <FieldLegend variant="label">{{ t('alerts.rules.cas') }}</FieldLegend>
             <FieldDescription>{{ t('alerts.rules.noneMeansAll') }}</FieldDescription>
             <div class="flex max-h-40 flex-col gap-2 overflow-y-auto">

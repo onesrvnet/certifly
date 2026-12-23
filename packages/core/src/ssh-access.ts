@@ -56,6 +56,7 @@ export async function createSshAccessRule(ctx: Context, actor: Actor, input: Ssh
   }
 }
 
+/** Change a rule. Running sessions with a login it no longer gives end at the gateway's next sync. */
 export async function updateSshAccessRule(ctx: Context, actor: Actor, id: string, input: { logins?: string[]; own_username?: boolean }): Promise<SshAccessRuleRow> {
   authorize(sshAccessPolicy, actor, 'manage', undefined)
   assertStepUp(actor)
@@ -71,6 +72,7 @@ export async function updateSshAccessRule(ctx: Context, actor: Actor, id: string
   })
 }
 
+/** Delete a rule. Running sessions that relied on it end at the gateway's next sync. */
 export async function deleteSshAccessRule(ctx: Context, actor: Actor, id: string): Promise<void> {
   authorize(sshAccessPolicy, actor, 'manage', undefined)
   assertStepUp(actor)
@@ -108,19 +110,12 @@ export async function listSshAccessRules(ctx: Context, actor: Actor, input: Curs
 
 export interface HostGroupAccess {
   host_group: typeof schema.sshHostGroups.$inferSelect
-  ca: typeof schema.sshCas.$inferSelect
+  gateway: typeof schema.sshGateways.$inferSelect | null
   /** Local login names, the person's own username already filled in. Sorted, no repeats. */
   logins: string[]
-  /**
-   * What the certificate carries: `<slug>:<login>` for fixed logins and `<slug>:~<username>` for
-   * the own username. The two never share a name, so a username can never equal a fixed login's
-   * principal. Sorted, no repeats.
-   */
-  principals: string[]
+  /** The own username is among the logins only because a rule gives it, and no rule names it. */
+  own_username_only: boolean
 }
-
-/** The principal of a person's own username in a host group; hosts map it to the local account of that name. */
-export const ownUsernamePrincipal = (slug: string, username: string) => `${slug}:~${username}`
 
 /**
  * The host groups a person has at least one login in, through the groups they belong to. A
@@ -128,30 +123,38 @@ export const ownUsernamePrincipal = (slug: string, username: string) => `${slug}
  */
 export async function resolveSshAccess(db: Executor, user: { id: string; email: string; username: string | null }): Promise<{ username: string; access: HostGroupAccess[] }> {
   const rules = await db
-    .select({ rule: schema.sshAccessRules, host_group: schema.sshHostGroups, ca: schema.sshCas })
+    .select({ rule: schema.sshAccessRules, host_group: schema.sshHostGroups, gateway: schema.sshGateways })
     .from(schema.groupMembers)
     .innerJoin(schema.sshAccessRules, eq(schema.sshAccessRules.group_id, schema.groupMembers.group_id))
     .innerJoin(schema.sshHostGroups, eq(schema.sshHostGroups.id, schema.sshAccessRules.host_group_id))
-    .innerJoin(schema.sshCas, eq(schema.sshCas.id, schema.sshHostGroups.ssh_ca_id))
+    .leftJoin(schema.sshGateways, eq(schema.sshGateways.id, schema.sshHostGroups.gateway_id))
     .where(eq(schema.groupMembers.user_id, user.id))
   const username = await ensureUsername(db, user)
   const by = new Map<string, HostGroupAccess>()
-  for (const { rule, host_group, ca } of rules) {
-    const entry = by.get(host_group.id) ?? { host_group, ca, logins: [], principals: [] }
+  for (const { rule, host_group, gateway } of rules) {
+    const entry = by.get(host_group.id) ?? { host_group, gateway, logins: [], own_username_only: true }
     entry.logins.push(...rule.logins, ...(rule.own_username ? [username] : []))
-    entry.principals.push(...rule.logins.map((login) => `${host_group.slug}:${login}`), ...(rule.own_username ? [ownUsernamePrincipal(host_group.slug, username)] : []))
+    if (rule.logins.includes(username)) entry.own_username_only = false
     by.set(host_group.id, entry)
   }
   const access = [...by.values()]
-    .map((e) => ({ ...e, logins: [...new Set(e.logins)].sort(), principals: [...new Set(e.principals)].sort() }))
+    .map((e) => ({ ...e, logins: [...new Set(e.logins)].sort() }))
     .filter((e) => e.logins.length > 0)
     .sort((a, b) => a.host_group.name.localeCompare(b.host_group.name))
   return { username, access }
 }
 
+/**
+ * The logins a person has on one host. Their own username is left out where the operating system
+ * has an account of that name, unless a rule names it: it would be that account they log in to.
+ */
+export function loginsOnHost(entry: HostGroupAccess, username: string, host: { system_accounts: string[] }): string[] {
+  return entry.own_username_only && host.system_accounts.includes(username) ? entry.logins.filter((l) => l !== username) : entry.logins
+}
+
 /** The hosts a person can reach: hosts in their host groups, with the logins they hold there. */
 export async function listReachableHosts(ctx: Context, user: { id: string; email: string; username: string | null }, input: CursorInput) {
-  const { access } = await resolveSshAccess(ctx.db, user)
+  const { username, access } = await resolveSshAccess(ctx.db, user)
   const groupIds = access.map((a) => a.host_group.id)
   if (!groupIds.length) return { rows: [], next_cursor: null as string | null }
   const page = keyset(byName(schema.sshHosts.name, schema.sshHosts.id), input)
@@ -165,7 +168,7 @@ export async function listReachableHosts(ctx: Context, user: { id: string; email
   return {
     rows: result.rows.map((r) => {
       const entry = access.find((a) => a.host_group.id === r.host.host_group_id)!
-      return { host: r.host, host_group: entry.host_group, logins: entry.logins }
+      return { host: r.host, host_group: entry.host_group, logins: loginsOnHost(entry, username, r.host) }
     }),
     next_cursor: result.next_cursor,
   }

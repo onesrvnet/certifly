@@ -64,10 +64,16 @@ export const AUDIT_EVENT_NAMES = [
   'ssh_access_rules.delete',
   'ssh_cas.create',
   'ssh_cas.import',
+  'ssh_cas.activate',
   'ssh_cas.update',
   'ssh_cas.delete',
   'ssh_certificates.issue',
   'ssh_certificates.revoke',
+  'ssh_gateways.create',
+  'ssh_gateways.update',
+  'ssh_gateways.delete',
+  'ssh_gateways.enroll',
+  'ssh_gateways.regenerate_setup_token',
   'ssh_host_groups.create',
   'ssh_host_groups.update',
   'ssh_host_groups.delete',
@@ -78,6 +84,21 @@ export const AUDIT_EVENT_NAMES = [
   'ssh_hosts.rotate_keys',
   'ssh_join_tokens.create',
   'ssh_join_tokens.delete',
+  'ssh_sessions.approve',
+  'ssh_sessions.deny',
+  'ssh_sessions.connect',
+  'ssh_sessions.request_end',
+  'ssh_sessions.end',
+  'ssh_recordings.view',
+  'ssh_recordings.delete',
+  'ssh_recordings.rewrap',
+  'ssh_user_keys.create',
+  'ssh_user_keys.revoke',
+  'ssh_user_keys.restore',
+  'ssh_security_keys.create',
+  'ssh_security_keys.update',
+  'ssh_security_keys.revoke',
+  'ssh_security_keys.restore',
   'users.create',
   'users.deactivate',
   'users.reactivate',
@@ -85,7 +106,7 @@ export const AUDIT_EVENT_NAMES = [
   'users.update_role',
 ] as const
 
-export const AUDIT_ACTOR_TYPES = ['user', 'api_key', 'acme', 'est', 'system', 'cli', 'ssh_host'] as const
+export const AUDIT_ACTOR_TYPES = ['user', 'api_key', 'acme', 'est', 'system', 'cli', 'ssh_host', 'ssh_gateway'] as const
 
 const FORMULA_START = /^[=+\-@\t\r]/
 

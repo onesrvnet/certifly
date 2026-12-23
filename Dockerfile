@@ -17,8 +17,10 @@ RUN bunx nuxt build
 FROM node:24-alpine AS runtime
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
-    PORT=3000
+    PORT=3000 \
+    RECORDINGS_DIR=/data/recordings
 WORKDIR /app
+RUN mkdir -p /data/recordings && chown -R node:node /data
 COPY --from=build --chown=node:node /app/.output ./.output
 USER node
 EXPOSE 3000

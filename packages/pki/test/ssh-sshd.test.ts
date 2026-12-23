@@ -4,7 +4,7 @@ import { createServer } from 'node:net'
 import { userInfo } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
-import { buildKrl, buildSshCertificate, parseAuthorizedKey, sshPublicKeyFromSpki, formatAuthorizedKey } from '../src'
+import { buildSshCertificate, parseAuthorizedKey, sshPublicKeyFromSpki, formatAuthorizedKey } from '../src'
 import { keyvault, tempDir } from './helpers'
 import { HAS_SSH_KEYGEN, run, runOk } from './ssh-helpers'
 
@@ -43,8 +43,8 @@ afterAll(() => {
   dir.cleanup()
 })
 
-describe.skipIf(!runnable)('a real sshd accepts certifly certificates and honours the KRL', () => {
-  it('logs in with a user certificate, checks the host certificate, and refuses after revocation', async () => {
+describe.skipIf(!runnable)('a real sshd accepts certifly certificates', () => {
+  it('logs in with a certificate for the login and the address, and refuses others', async () => {
     const me = userInfo().username
     const kv = await keyvault()
     const binding = 'ca_key:test:sshd'
@@ -56,27 +56,13 @@ describe.skipIf(!runnable)('a real sshd accepts certifly certificates and honour
     runOk('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', join(dir.dir, 'host')])
     runOk('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', join(dir.dir, 'user')])
     const validity = { valid_after: new Date(Date.now() - 120_000), valid_before: new Date(Date.now() + 3600_000) }
-    const hostCert = await buildSshCertificate({
-      type: 'host',
-      public_key: await parseAuthorizedKey(readFileSync(join(dir.dir, 'host.pub'), 'utf8')),
-      ca_key: ca,
-      signer,
-      serial: 41n,
-      key_id: 'certifly:host:127.0.0.1:test',
-      principals: ['127.0.0.1', 'localhost'],
-      ...validity,
-    })
-    const makeUserCert = (serial: bigint, principals: string[]) =>
-      buildSshCertificate({ type: 'user', public_key: userKey, ca_key: ca, signer, serial, key_id: `certifly:test:${serial}`, principals, extensions: ['permit-pty'], ...validity })
+    const makeUserCert = (serial: bigint, principals: string[], source_address: string[]) =>
+      buildSshCertificate({ type: 'user', public_key: userKey, ca_key: ca, signer, serial, key_id: `certifly:test:${serial}`, principals, source_address, extensions: ['permit-pty'], ...validity })
     const userKey = await parseAuthorizedKey(readFileSync(join(dir.dir, 'user.pub'), 'utf8'))
-    const good = await makeUserCert(1001n, ['prod:' + me])
-    const wrongPrincipal = await makeUserCert(1002n, ['prod:someone-else'])
-    const goodFile = dir.write('good-cert.pub', `${good.line}\n`)
-    const wrongFile = dir.write('wrong-cert.pub', `${wrongPrincipal.line}\n`)
-    dir.write('host-cert.pub', `${hostCert.line}\n`)
-    dir.write('principals', `prod:${me}\n`)
-    const krlFile = join(dir.dir, 'revoked.krl')
-    dir.write('revoked.krl', buildKrl({ version: 1n, generated: new Date(), cas: [] }))
+    // Like the gateway's certificates: the login is the only principal, and the address is fixed.
+    const goodFile = dir.write('good-cert.pub', `${(await makeUserCert(1001n, [me], ['127.0.0.1'])).line}\n`)
+    const wrongFile = dir.write('wrong-cert.pub', `${(await makeUserCert(1002n, ['someone-else'], ['127.0.0.1'])).line}\n`)
+    const elsewhereFile = dir.write('elsewhere-cert.pub', `${(await makeUserCert(1003n, [me], ['192.0.2.1'])).line}\n`)
 
     const port = await freePort()
     dir.write(
@@ -85,11 +71,8 @@ describe.skipIf(!runnable)('a real sshd accepts certifly certificates and honour
         `Port ${port}`,
         'ListenAddress 127.0.0.1',
         `HostKey ${join(dir.dir, 'host')}`,
-        `HostCertificate ${join(dir.dir, 'host-cert.pub')}`,
         `PidFile ${join(dir.dir, 'sshd.pid')}`,
         `TrustedUserCAKeys ${caFile}`,
-        `AuthorizedPrincipalsFile ${join(dir.dir, 'principals')}`,
-        `RevokedKeys ${krlFile}`,
         'AuthorizedKeysFile none',
         'PasswordAuthentication no',
         'KbdInteractiveAuthentication no',
@@ -101,7 +84,7 @@ describe.skipIf(!runnable)('a real sshd accepts certifly certificates and honour
     sshd = spawn(SSHD, ['-D', '-e', '-f', join(dir.dir, 'sshd_config')], { stdio: 'ignore' })
     await waitForPort(port, sshd)
 
-    dir.write('known_hosts', `@cert-authority 127.0.0.1,localhost ${formatAuthorizedKey(ca)}\n`)
+    dir.write('known_hosts', `[127.0.0.1]:${port} ${readFileSync(join(dir.dir, 'host.pub'), 'utf8')}`)
     const login = (cert: string) =>
       run(
         'ssh',
@@ -120,16 +103,11 @@ describe.skipIf(!runnable)('a real sshd accepts certifly certificates and honour
         { cwd: dir.dir },
       )
 
-    // The host presents a certificate; the client trusts it only through the CA.
     const ok = login(goodFile)
     expect(ok.stderr, ok.stderr).not.toMatch(/Permission denied|REMOTE HOST IDENTIFICATION/)
     expect(ok.status).toBe(0)
-    // A certificate without a principal the host maps to this user is refused.
+    // Another person's login or another address is refused.
     expect(login(wrongFile).status).not.toBe(0)
-
-    // Revoking the serial turns the same certificate away.
-    dir.write('revoked.krl', buildKrl({ version: 2n, generated: new Date(), cas: [{ ca_key: ca.blob, serials: [1001n] }] }))
-    expect(run('ssh-keygen', ['-Q', '-f', krlFile, goodFile]).status).toBe(1)
-    expect(login(goodFile).status).not.toBe(0)
+    expect(login(elsewhereFile).status).not.toBe(0)
   }, 60_000)
 })

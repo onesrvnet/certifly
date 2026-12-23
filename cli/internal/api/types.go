@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"strings"
 	"time"
 )
 
@@ -36,14 +35,7 @@ type LoginPoll struct {
 	User      User      `json:"user"`
 }
 
-type CA struct {
-	ID        string `json:"id"`
-	Slug      string `json:"slug"`
-	Name      string `json:"name"`
-	PublicKey string `json:"public_key"`
-}
-
-// Key policies a host group can set for user certificates.
+// Key policies a host group can set.
 const (
 	KeyPolicyAny        = "any"
 	KeyPolicySK         = "sk"
@@ -51,27 +43,53 @@ const (
 )
 
 type HostGroupAccess struct {
-	ID                string   `json:"id"`
-	Slug              string   `json:"slug"`
-	Name              string   `json:"name"`
-	Logins            []string `json:"logins"`
-	Principals        []string `json:"principals"`
-	KeyPolicy         string   `json:"key_policy"`
-	DefaultTTLSeconds int      `json:"default_ttl_seconds"`
-	MaxTTLSeconds     int      `json:"max_ttl_seconds"`
-	Extensions        []string `json:"extensions"`
-	HostPatterns      []string `json:"host_patterns"`
-	CA                CA       `json:"ca"`
+	ID           string   `json:"id"`
+	Slug         string   `json:"slug"`
+	Name         string   `json:"name"`
+	Logins       []string `json:"logins"`
+	KeyPolicy    string   `json:"key_policy"`
+	Extensions   []string `json:"extensions"`
+	HostPatterns []string `json:"host_patterns"`
+	// Gateway is where people connect; nil until an admin picked one.
+	Gateway *Gateway `json:"gateway"`
 }
 
-// PrincipalLogin is the local user a principal stands for. Principals are `<slug>:<login>` for
-// a login an access rule names, and `<slug>:~<username>` for a person's own username.
-func PrincipalLogin(principal string) string {
-	_, login, ok := strings.Cut(principal, ":")
-	if !ok {
-		return principal
-	}
-	return strings.TrimPrefix(login, "~")
+// Gateway is the public side of an SSH gateway. HostPublicKey is empty until it is set up.
+type Gateway struct {
+	Name          string `json:"name"`
+	PublicHost    string `json:"public_host"`
+	PublicPort    int    `json:"public_port"`
+	HostPublicKey string `json:"host_public_key"`
+}
+
+// SSHSession is one connection through a gateway.
+type SSHSession struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+	Host   struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	} `json:"host"`
+	Gateway struct {
+		Name string `json:"name"`
+	} `json:"gateway"`
+	Login          string     `json:"login"`
+	SourceIP       string     `json:"source_ip"`
+	Recorded       bool       `json:"recorded"`
+	StartedAt      *time.Time `json:"started_at"`
+	EndRequestedAt *time.Time `json:"end_requested_at"`
+	EndedAt        *time.Time `json:"ended_at"`
+	EndReason      string     `json:"end_reason"`
+	CreatedAt      time.Time  `json:"created_at"`
+}
+
+// UserKey is a registered ordinary SSH key.
+type UserKey struct {
+	ID          string     `json:"id"`
+	Name        string     `json:"name"`
+	Fingerprint string     `json:"fingerprint"`
+	LastUsedAt  *time.Time `json:"last_used_at"`
+	RevokedAt   *time.Time `json:"revoked_at"`
 }
 
 // NeedsSK reports whether this host group only signs keys held on a security key.
@@ -100,12 +118,6 @@ type ReachableHost struct {
 	HostGroup  HostGroupRef `json:"host_group"`
 	Logins     []string     `json:"logins"`
 	LastSeenAt *time.Time   `json:"last_seen_at"`
-}
-
-type SignRequest struct {
-	HostGroupID string `json:"host_group_id"`
-	PublicKey   string `json:"public_key"`
-	TTLSeconds  int    `json:"ttl_seconds,omitempty"`
 }
 
 // SecurityKeyEnrollment is a started security key registration: the challenge for ssh-keygen and
@@ -143,41 +155,14 @@ type SecurityKey struct {
 	Fingerprint string `json:"fingerprint"`
 	Model       string `json:"model"`
 	Attested    bool   `json:"attested"`
+
+	LastUsedAt *time.Time `json:"last_used_at"`
+	RevokedAt  *time.Time `json:"revoked_at"`
 }
 
 type SecurityKeyPoll struct {
 	Status string      `json:"status"`
 	Key    SecurityKey `json:"key"`
-}
-
-type SignedCertificate struct {
-	ID          string    `json:"id"`
-	Certificate string    `json:"certificate"`
-	Serial      string    `json:"serial"`
-	KeyID       string    `json:"key_id"`
-	Principals  []string  `json:"principals"`
-	ValidAfter  time.Time `json:"valid_after"`
-	ValidBefore time.Time `json:"valid_before"`
-}
-
-type HostPrincipals struct {
-	Fixed       map[string][]string `json:"fixed"`
-	OwnUsername bool                `json:"own_username"`
-}
-
-type HostInfo struct {
-	ID        string       `json:"id"`
-	Name      string       `json:"name"`
-	HostGroup HostGroupRef `json:"host_group"`
-}
-
-type HostSync struct {
-	Host                HostInfo       `json:"host"`
-	Certificates        []string       `json:"certificates"`
-	CAPublicKey         string         `json:"ca_public_key"`
-	KRLURL              string         `json:"krl_url"`
-	Principals          HostPrincipals `json:"principals"`
-	SyncIntervalSeconds int            `json:"sync_interval_seconds"`
 }
 
 // --- calls ---
@@ -228,11 +213,33 @@ func (c *Client) ReachableHosts(ctx context.Context) ([]ReachableHost, error) {
 	}
 }
 
-func (c *Client) SignUser(ctx context.Context, req SignRequest) (SignedCertificate, error) {
+// Sessions returns the person's newest sessions.
+func (c *Client) Sessions(ctx context.Context, limit int) ([]SSHSession, error) {
 	var out struct {
-		Data SignedCertificate `json:"data"`
+		Data []SSHSession `json:"data"`
 	}
-	err := c.Call(ctx, "ssh_user_certificates.sign", req, &out)
+	err := c.Call(ctx, "ssh_sessions.list", map[string]any{"limit": limit}, &out)
+	return out.Data, err
+}
+
+// EndSession asks the gateway to close a session; it does so within seconds.
+func (c *Client) EndSession(ctx context.Context, id string) error {
+	return c.Call(ctx, "ssh_sessions.end", map[string]any{"id": id}, nil)
+}
+
+func (c *Client) UserKeys(ctx context.Context) ([]UserKey, error) {
+	var out struct {
+		Data []UserKey `json:"data"`
+	}
+	err := c.Call(ctx, "ssh_user_keys.list", nil, &out)
+	return out.Data, err
+}
+
+func (c *Client) SecurityKeys(ctx context.Context) ([]SecurityKey, error) {
+	var out struct {
+		Data []SecurityKey `json:"data"`
+	}
+	err := c.Call(ctx, "ssh_security_keys.list", nil, &out)
 	return out.Data, err
 }
 
@@ -263,28 +270,4 @@ func (c *Client) PollSecurityKey(ctx context.Context, enrollmentID string) (Secu
 	var out SecurityKeyPoll
 	err := c.Call(ctx, "ssh_security_key_enrollments.poll", map[string]any{"enrollment_id": enrollmentID}, &out)
 	return out, err
-}
-
-func (c *Client) JoinHost(ctx context.Context, token string, hostnames, publicKeys []string) (HostSync, error) {
-	var out struct {
-		Data HostSync `json:"data"`
-	}
-	err := c.Call(ctx, "ssh_hosts.join", map[string]any{"token": token, "hostnames": hostnames, "public_keys": publicKeys}, &out)
-	return out.Data, err
-}
-
-func (c *Client) HostChallenge(ctx context.Context, hostID string) (string, error) {
-	var out struct {
-		Nonce string `json:"nonce"`
-	}
-	err := c.Call(ctx, "ssh_hosts.challenge", map[string]any{"host_id": hostID}, &out)
-	return out.Nonce, err
-}
-
-func (c *Client) SyncHost(ctx context.Context, hostID, nonce, signature string, publicKeys []string) (HostSync, error) {
-	var out struct {
-		Data HostSync `json:"data"`
-	}
-	err := c.Call(ctx, "ssh_hosts.sync", map[string]any{"host_id": hostID, "nonce": nonce, "signature": signature, "public_keys": publicKeys}, &out)
-	return out.Data, err
 }

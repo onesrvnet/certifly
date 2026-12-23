@@ -3,7 +3,7 @@ import { PlusIcon, ServerCogIcon } from '@lucide/vue'
 
 import type { SshHostGroup } from '~/types/api'
 
-/** Host groups: the SSH CA that signs for them, the host names they cover and who may log in. */
+/** Host groups: the host names they cover, how many hosts they have and which keys they accept. */
 definePageMeta({ titleKey: 'nav.sshHostGroups', requires: ['instance', 'read_ssh_host_groups'] })
 
 const { t } = useI18n()
@@ -58,7 +58,6 @@ const canCreate = computed(() => auth.can('instance', 'manage_ssh_host_groups'))
               <span class="font-mono text-xs text-muted-foreground">{{ group.slug }}</span>
             </span>
             <span class="flex min-w-0 flex-wrap items-center gap-2">
-              <MetaChip :label="t('sshHostGroups.chips.ca')">{{ group.ca.name }}</MetaChip>
               <MetaChip v-if="group.host_patterns.length" :label="t('sshHostGroups.chips.patterns')"><span class="font-mono">{{ group.host_patterns.join(', ') }}</span></MetaChip>
               <MetaChip :label="t('sshHostGroups.chips.hosts')">{{ group.host_count }}</MetaChip>
               <MetaChip :label="t('sshHostGroups.chips.key')">{{ t(`ssh.keyPolicy.short.${group.key_policy}`) }}</MetaChip>

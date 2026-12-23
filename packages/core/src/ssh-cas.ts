@@ -1,14 +1,12 @@
-import { type Executor, schema } from '@certifly/db'
-import type { KeyAlgorithm, Signer } from '@certifly/keyvault'
+import { type Executor, schema, type Transaction } from '@certifly/db'
+import type { EncryptedKeyRecord, KeyAlgorithm, Signer } from '@certifly/keyvault'
 import { formatAuthorizedKey, parsePrivateKeyForImport, PkiError, sshPublicKeyFromSpki } from '@certifly/pki'
-import { count, eq } from 'drizzle-orm'
+import { asc, desc, eq, sql } from 'drizzle-orm'
 import { eventFor, recordEvent, withTransaction } from './audit'
 import { assertStepUp } from './auth/sessions'
 import type { Context } from './context'
-import { byName, type CursorInput, keyset, paged } from './cursor'
-import { ConflictError, isUniqueViolation, NotFoundError, ValidationError } from './errors'
+import { ConflictError, NotFoundError, ValidationError } from './errors'
 import { type Actor, authorize, sshCaPolicy } from './policies'
-import { rebuildSshKrl } from './ssh-krl'
 
 export type SshCaRow = typeof schema.sshCas.$inferSelect
 export type SshCaKeyRow = typeof schema.sshCaKeys.$inferSelect
@@ -24,18 +22,12 @@ const subjectOf = (id: string) => ({ type: 'ssh_ca', id })
 /** The AAD both envelope layers of an SSH CA key are bound to. */
 export const sshCaKeyBinding = (ca_id: string, key_id: string) => `ssh_ca_key:${ca_id}:${key_id}`
 
-function checkText(name: string, field: string, max: number): string {
-  const value = String(name ?? '').trim()
-  if (!value || value.length > max) throw new ValidationError(`${field} must be 1 to ${max} characters`)
-  return value
-}
-
 export function checkSlug(slug: string): string {
   if (!SSH_SLUG_PATTERN.test(slug)) throw new ValidationError('The slug must be lowercase letters, digits and hyphens (at most 64)', 'invalid_slug')
   return slug
 }
 
-function encrypted(row: SshCaKeyRow) {
+export function sshCaKeyRecord(row: SshCaKeyRow): EncryptedKeyRecord {
   return { alg: row.alg, kek_id: row.kek_id, wrapped_dek: row.wrapped_dek, dek_iv: row.dek_iv, dek_tag: row.dek_tag, ciphertext: row.ciphertext, iv: row.iv, tag: row.tag }
 }
 
@@ -45,102 +37,90 @@ function encrypted(row: SshCaKeyRow) {
  */
 export function sshCaSigner(ctx: Context, key: SshCaKeyRow): Signer {
   const algorithm = key.algorithm as KeyAlgorithm
-  return ctx.keys.signer(encrypted(key), sshCaKeyBinding(key.ssh_ca_id, key.id), algorithm, algorithm.startsWith('rsa-') ? { hash: 'SHA-512' } : undefined)
+  return ctx.keys.signer(sshCaKeyRecord(key), sshCaKeyBinding(key.ssh_ca_id, key.id), algorithm, algorithm.startsWith('rsa-') ? { hash: 'SHA-512' } : undefined)
 }
 
-export interface CreateSshCaInput {
-  name: string
-  slug: string
-  description?: string
-  key_algorithm?: (typeof SSH_CA_ALGORITHMS)[number]
+/** Hosts trust at most two keys at once: the current one and the one replacing it, or the one it replaced. */
+const MAX_KEYS = 2
+
+/** `current` signs. `next` was added to take over; `previous` signed before and is only the way back. */
+export type SshCaRole = 'current' | 'next' | 'previous'
+export type SshCaListRow = SshCaRow & { role: SshCaRole }
+
+/** Every key, the one that signs first. */
+async function loadKeys(db: Executor): Promise<SshCaListRow[]> {
+  const t = schema.sshCas
+  const rows = await db.select().from(t).orderBy(sql`${desc(t.activated_at)} nulls last`, asc(t.created_at), asc(t.id))
+  const [current] = rows
+  return rows.map((row) => ({ ...row, role: row === current ? 'current' : !row.activated_at && row.created_at > current!.created_at ? 'next' : 'previous' }))
 }
 
-export interface ImportSshCaInput {
-  name: string
-  slug: string
-  description?: string
-  /** An unencrypted OpenSSH or PKCS#8 private key as text. */
-  private_key: string
-}
+/** One change of the keys at a time; released when the transaction ends. */
+const lockKeys = (tx: Transaction) => tx.execute(sql`select pg_advisory_xact_lock(hashtext('certifly.ssh_cas'))`)
 
-async function store(
-  ctx: Context,
-  actor: Actor,
-  input: { name: string; slug: string; description: string; source: 'generated' | 'imported' },
-  make: (ca_id: string, key_id: string) => Promise<{ record: Awaited<ReturnType<Context['keys']['generate']>>['record']; algorithm: string; public_key_spki: Uint8Array }>,
-): Promise<SshCaRow> {
+type Made = { record: Awaited<ReturnType<Context['keys']['generate']>>['record']; algorithm: string; public_key_spki: Uint8Array }
+
+async function store(ctx: Context, tx: Transaction, actor: Actor, source: 'generated' | 'imported', activated_at: Date | null, make: (ca_id: string, key_id: string) => Promise<Made>): Promise<SshCaRow> {
   const ca_id = crypto.randomUUID()
   const key_id = crypto.randomUUID()
-  const generated = await make(ca_id, key_id)
-  const key = await sshPublicKeyFromSpki(generated.public_key_spki, `certifly:${input.slug}`).catch((error) => {
+  const made = await make(ca_id, key_id)
+  const key = await sshPublicKeyFromSpki(made.public_key_spki, 'certifly').catch((error) => {
     if (error instanceof PkiError) throw new ValidationError(error.message, error.code)
     throw error
   })
-  try {
-    return await withTransaction(ctx, async (tx) => {
-      const [ca] = await tx
-        .insert(schema.sshCas)
-        .values({
-          id: ca_id,
-          slug: input.slug,
-          name: input.name,
-          description: input.description,
-          key_algorithm: generated.algorithm,
-          source: input.source,
-          public_key: formatAuthorizedKey(key),
-          fingerprint: key.fingerprint,
-        })
-        .returning()
-      await tx.insert(schema.sshCaKeys).values({
-        id: key_id,
-        ssh_ca_id: ca_id,
-        algorithm: generated.algorithm,
-        public_key_spki: new Uint8Array(generated.public_key_spki),
-        ...generated.record,
-      })
-      await rebuildSshKrl(tx, ca_id)
-      await recordEvent(
-        ctx,
-        eventFor(actor, input.source === 'generated' ? 'ssh_cas.create' : 'ssh_cas.import', subjectOf(ca_id), {
-          slug: input.slug,
-          key_algorithm: generated.algorithm,
-          fingerprint: key.fingerprint,
-        }),
-        tx,
-      )
-      return ca!
-    })
-  } catch (error) {
-    if (isUniqueViolation(error, 'ssh_cas_slug_unique')) throw new ConflictError('Another SSH CA already uses this slug', 'slug_taken')
-    throw error
-  }
+  const [ca] = await tx
+    .insert(schema.sshCas)
+    .values({ id: ca_id, key_algorithm: made.algorithm, source, public_key: formatAuthorizedKey(key), fingerprint: key.fingerprint, activated_at })
+    .returning()
+  await tx.insert(schema.sshCaKeys).values({ id: key_id, ssh_ca_id: ca_id, algorithm: made.algorithm, public_key_spki: new Uint8Array(made.public_key_spki), ...made.record })
+  await recordEvent(ctx, eventFor(actor, source === 'generated' ? 'ssh_cas.create' : 'ssh_cas.import', subjectOf(ca_id), { key_algorithm: made.algorithm, fingerprint: key.fingerprint }), tx)
+  return ca!
 }
 
-/** Create an SSH CA with a fresh key made inside the keyvault. Admins, interactive session, recent re-authentication. */
-export async function createSshCa(ctx: Context, actor: Actor, input: CreateSshCaInput): Promise<SshCaRow> {
-  authorize(sshCaPolicy, actor, 'create', undefined)
-  assertStepUp(actor)
-  const algorithm = input.key_algorithm ?? 'ed25519'
-  if (!(SSH_CA_ALGORITHMS as readonly string[]).includes(algorithm)) throw new ValidationError(`The key algorithm must be one of ${SSH_CA_ALGORITHMS.join(', ')}`, 'unsupported_key')
-  const slug = checkSlug(input.slug)
-  const name = checkText(input.name, 'The name', 100)
-  return store(ctx, actor, { name, slug, description: String(input.description ?? '').trim().slice(0, 1000), source: 'generated' }, async (ca_id, key_id) => {
-    const generated = await ctx.keys.generate(algorithm, sshCaKeyBinding(ca_id, key_id))
-    return generated
+const generate = (ctx: Context, algorithm: KeyAlgorithm) => (ca_id: string, key_id: string) => ctx.keys.generate(algorithm, sshCaKeyBinding(ca_id, key_id))
+
+/**
+ * Make the first key when there is none, so nobody has to think about it. Called where gateways
+ * and host groups are created, whose checks (admin, recent re-authentication) cover it.
+ */
+export async function ensureSshCa(ctx: Context, tx: Transaction, actor: Actor): Promise<void> {
+  await lockKeys(tx)
+  const [any] = await tx.select({ id: schema.sshCas.id }).from(schema.sshCas).limit(1)
+  if (!any) await store(ctx, tx, actor, 'generated', new Date(), generate(ctx, 'ed25519'))
+}
+
+/** The first key signs right away; a later one waits until it is made current. */
+async function addKey(ctx: Context, actor: Actor, source: 'generated' | 'imported', make: (ca_id: string, key_id: string) => Promise<Made>): Promise<SshCaListRow> {
+  return withTransaction(ctx, async (tx) => {
+    await lockKeys(tx)
+    const keys = await loadKeys(tx)
+    if (keys.length >= MAX_KEYS) throw new ConflictError('Remove the key that is not in use first', 'ssh_ca_limit')
+    const row = await store(ctx, tx, actor, source, keys.length ? null : new Date(), make)
+    return (await loadKeys(tx)).find((k) => k.id === row.id)!
   })
 }
 
 /**
- * Import an existing SSH CA key. Only unencrypted keys are accepted; an encrypted one is
- * refused with a hint to remove the passphrase first. The key is stored encrypted like every
- * other CA key and cannot be read back. Admins, interactive session, recent re-authentication.
+ * Add a new key, made inside the keyvault. It signs nothing until it is made current, so the
+ * hosts can learn it first. Admins, interactive session, recent re-authentication.
  */
-export async function importSshCa(ctx: Context, actor: Actor, input: ImportSshCaInput): Promise<SshCaRow> {
+export async function createSshCa(ctx: Context, actor: Actor, input: { key_algorithm?: (typeof SSH_CA_ALGORITHMS)[number] } = {}): Promise<SshCaListRow> {
+  authorize(sshCaPolicy, actor, 'create', undefined)
+  assertStepUp(actor)
+  const algorithm = input.key_algorithm ?? 'ed25519'
+  if (!(SSH_CA_ALGORITHMS as readonly string[]).includes(algorithm)) throw new ValidationError(`The key algorithm must be one of ${SSH_CA_ALGORITHMS.join(', ')}`, 'unsupported_key')
+  return addKey(ctx, actor, 'generated', generate(ctx, algorithm))
+}
+
+/**
+ * Add an existing SSH CA key, for hosts that trust it already. Only unencrypted keys are
+ * accepted; an encrypted one is refused with a hint to remove the passphrase first. The key is
+ * stored encrypted and cannot be read back. Admins, interactive session, recent re-authentication.
+ */
+export async function importSshCa(ctx: Context, actor: Actor, input: { private_key: string }): Promise<SshCaListRow> {
   authorize(sshCaPolicy, actor, 'import', undefined)
   assertStepUp(actor)
-  const slug = checkSlug(input.slug)
-  const name = checkText(input.name, 'The name', 100)
-  return store(ctx, actor, { name, slug, description: String(input.description ?? '').trim().slice(0, 1000), source: 'imported' }, async (ca_id, key_id) => {
+  return addKey(ctx, actor, 'imported', async (ca_id, key_id) => {
     let parsed: ReturnType<typeof parsePrivateKeyForImport>
     try {
       parsed = parsePrivateKeyForImport(String(input.private_key ?? ''))
@@ -162,63 +142,59 @@ export async function importSshCa(ctx: Context, actor: Actor, input: ImportSshCa
   })
 }
 
-export async function getSshCa(ctx: Context, actor: Actor, id: string): Promise<SshCaRow & { host_group_count: number }> {
+/** Every signed-in person may see the public keys. The one that signs comes first. */
+export async function listSshCas(ctx: Context, actor: Actor): Promise<SshCaListRow[]> {
   authorize(sshCaPolicy, actor, 'read', undefined)
-  const [ca] = await ctx.db.select().from(schema.sshCas).where(eq(schema.sshCas.id, id))
-  if (!ca) throw new NotFoundError('SSH certificate authority not found')
-  const [row] = await ctx.db.select({ n: count() }).from(schema.sshHostGroups).where(eq(schema.sshHostGroups.ssh_ca_id, id))
-  return { ...ca, host_group_count: row?.n ?? 0 }
+  return loadKeys(ctx.db)
 }
 
-export async function listSshCas(ctx: Context, actor: Actor, input: CursorInput) {
-  authorize(sshCaPolicy, actor, 'read', undefined)
-  const page = keyset(byName(schema.sshCas.name, schema.sshCas.id), input)
-  const rows = await ctx.db
-    .select({ cursor_keys: page.keys, ca: schema.sshCas })
-    .from(schema.sshCas)
-    .where(page.where)
-    .orderBy(...page.orderBy)
-    .limit(page.limit)
-  const result = paged(rows, input.limit)
-  const counts = await ctx.db
-    .select({ ssh_ca_id: schema.sshHostGroups.ssh_ca_id, n: count() })
-    .from(schema.sshHostGroups)
-    .groupBy(schema.sshHostGroups.ssh_ca_id)
-  const by = new Map(counts.map((c) => [c.ssh_ca_id, c.n]))
-  return { rows: result.rows.map((row) => ({ ...row.ca, host_group_count: by.get(row.ca.id) ?? 0 })), next_cursor: result.next_cursor }
-}
-
-/** Change a CA's name or description. The slug and the key never change. */
-export async function updateSshCa(ctx: Context, actor: Actor, id: string, input: { name?: string; description?: string }): Promise<SshCaRow> {
+/**
+ * Sign with this key from now on. The other one stays, so this can be undone the same way.
+ * Hosts that do not trust the key yet refuse the gateway. Admins, interactive session, recent
+ * re-authentication.
+ */
+export async function activateSshCa(ctx: Context, actor: Actor, id: string): Promise<SshCaListRow> {
   authorize(sshCaPolicy, actor, 'update', undefined)
-  const set: Partial<typeof schema.sshCas.$inferInsert> = {}
-  if (input.name !== undefined) set.name = checkText(input.name, 'The name', 100)
-  if (input.description !== undefined) set.description = String(input.description).trim().slice(0, 1000)
-  const [row] = Object.keys(set).length
-    ? await ctx.db.update(schema.sshCas).set(set).where(eq(schema.sshCas.id, id)).returning()
-    : await ctx.db.select().from(schema.sshCas).where(eq(schema.sshCas.id, id))
-  if (!row) throw new NotFoundError('SSH certificate authority not found')
-  if (Object.keys(set).length) await recordEvent(ctx, eventFor(actor, 'ssh_cas.update', subjectOf(id), { fields: Object.keys(set) }))
-  return row
-}
-
-/** Delete a CA that nothing uses: no host groups and no certificates it signed. */
-export async function deleteSshCa(ctx: Context, actor: Actor, id: string): Promise<void> {
-  authorize(sshCaPolicy, actor, 'delete', undefined)
-  await withTransaction(ctx, async (tx) => {
-    const [ca] = await tx.select().from(schema.sshCas).where(eq(schema.sshCas.id, id)).for('update')
-    if (!ca) throw new NotFoundError('SSH certificate authority not found')
-    const [groups] = await tx.select({ n: count() }).from(schema.sshHostGroups).where(eq(schema.sshHostGroups.ssh_ca_id, id))
-    const [certs] = await tx.select({ n: count() }).from(schema.sshCertificates).where(eq(schema.sshCertificates.ssh_ca_id, id))
-    if ((groups?.n ?? 0) > 0 || (certs?.n ?? 0) > 0) throw new ConflictError('This CA still has host groups or certificates', 'ssh_ca_in_use')
-    await tx.delete(schema.sshCas).where(eq(schema.sshCas.id, id))
-    await recordEvent(ctx, eventFor(actor, 'ssh_cas.delete', subjectOf(id), { slug: ca.slug }), tx)
+  assertStepUp(actor)
+  return withTransaction(ctx, async (tx) => {
+    await lockKeys(tx)
+    const keys = await loadKeys(tx)
+    const key = keys.find((k) => k.id === id)
+    if (!key) throw new NotFoundError('SSH CA key not found')
+    if (key.role === 'current') return key
+    // Later than any earlier switch, whatever the clock says.
+    const last = keys[0]!.activated_at?.getTime() ?? 0
+    await tx.update(schema.sshCas).set({ activated_at: new Date(Math.max(Date.now(), last + 1)) }).where(eq(schema.sshCas.id, id))
+    await recordEvent(ctx, eventFor(actor, 'ssh_cas.activate', subjectOf(id), { fingerprint: key.fingerprint, replaces: keys[0]!.fingerprint }), tx)
+    return (await loadKeys(tx)).find((k) => k.id === id)!
   })
 }
 
-/** The key row of a CA, for signing. */
-export async function loadSshCaKey(db: Executor, ssh_ca_id: string): Promise<SshCaKeyRow> {
-  const [key] = await db.select().from(schema.sshCaKeys).where(eq(schema.sshCaKeys.ssh_ca_id, ssh_ca_id))
-  if (!key) throw new NotFoundError('SSH certificate authority not found')
-  return key
+/** Delete a key that does not sign. There is no way back to it. Admins, interactive session, recent re-authentication. */
+export async function deleteSshCa(ctx: Context, actor: Actor, id: string): Promise<void> {
+  authorize(sshCaPolicy, actor, 'delete', undefined)
+  assertStepUp(actor)
+  await withTransaction(ctx, async (tx) => {
+    await lockKeys(tx)
+    const key = (await loadKeys(tx)).find((k) => k.id === id)
+    if (!key) throw new NotFoundError('SSH CA key not found')
+    if (key.role === 'current') throw new ConflictError('The gateway signs with this key. Switch to another one first.', 'ssh_ca_in_use')
+    await tx.delete(schema.sshCas).where(eq(schema.sshCas.id, id))
+    await recordEvent(ctx, eventFor(actor, 'ssh_cas.delete', subjectOf(id), { fingerprint: key.fingerprint }), tx)
+  })
+}
+
+/** The key that signs right now, with its public half and its encrypted private one. */
+export async function currentSshCa(db: Executor): Promise<{ ca: SshCaRow; key: SshCaKeyRow }> {
+  const [ca] = await loadKeys(db)
+  const [key] = ca ? await db.select().from(schema.sshCaKeys).where(eq(schema.sshCaKeys.ssh_ca_id, ca.id)) : []
+  if (!ca || !key) throw new NotFoundError('There is no SSH CA key yet')
+  return { ca, key }
+}
+
+/** What hosts put into the file `TrustedUserCAKeys` names: every key, one per line. Null while there is none. */
+export async function publicSshCaKeys(ctx: Context): Promise<{ text: string; modified: Date } | null> {
+  const keys = await loadKeys(ctx.db)
+  if (!keys.length) return null
+  return { text: keys.map((k) => `${k.public_key}\n`).join(''), modified: new Date(Math.max(...keys.map((k) => k.updated_at.getTime()))) }
 }

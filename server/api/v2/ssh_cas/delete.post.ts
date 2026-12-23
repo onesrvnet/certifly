@@ -2,10 +2,10 @@ import { z } from 'zod'
 import { deleteSshCa } from '@certifly/core/ssh-cas'
 
 /**
- * Delete an SSH certificate authority
+ * Delete an SSH CA key
  *
- * Only a CA that nothing uses: no host groups and no certificates it signed (`ssh_ca_in_use`).
- * Admins only, from an interactive session.
+ * Only one that does not sign (`ssh_ca_in_use`). A deleted key cannot be brought back. Admins
+ * only, from a recently re-authenticated session; API keys are refused.
  */
 export default defineRpc(z.object({ id: z.uuid() }), async (event, body) => {
   const { actor } = await requireAuth(event)

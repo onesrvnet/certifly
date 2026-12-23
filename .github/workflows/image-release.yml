@@ -1,7 +1,8 @@
 name: Image release
 
 # A version tag (v1.2.3) publishes the server image to ghcr.io/onesrvnet/certifly as 1.2.3, 1.2
-# and latest, for amd64 and arm64. The same tag releases the CLI (cli-release.yml).
+# and latest, for amd64 and arm64, and the SSH gateway as ghcr.io/onesrvnet/certifly-gateway with
+# the same tags. The same tag releases the CLI and the gateway program (cli-release.yml).
 
 on:
   push:
@@ -13,6 +14,11 @@ permissions:
 
 jobs:
   image:
+    strategy:
+      matrix:
+        include:
+          - { suffix: "", dockerfile: Dockerfile }
+          - { suffix: "-gateway", dockerfile: docker/gateway.Dockerfile }
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -21,7 +27,7 @@ jobs:
       - uses: docker/metadata-action@v5
         id: meta
         with:
-          images: ghcr.io/${{ github.repository }}
+          images: ghcr.io/${{ github.repository }}${{ matrix.suffix }}
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
@@ -34,9 +40,11 @@ jobs:
       - uses: docker/build-push-action@v6
         with:
           context: .
+          file: ${{ matrix.dockerfile }}
+          build-args: VERSION=${{ steps.meta.outputs.version }}
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=image${{ matrix.suffix }}
+          cache-to: type=gha,mode=max,scope=image${{ matrix.suffix }}

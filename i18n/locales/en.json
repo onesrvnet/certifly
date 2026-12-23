@@ -24,7 +24,9 @@
     "continue": "Continue",
     "moreInfo": "More information",
     "shownOnce": "Copy it now. It is shown only once.",
-    "loadMore": "Load more"
+    "loadMore": "Load more",
+    "yes": "Yes",
+    "no": "No"
   },
   "nav": {
     "dashboard": "Dashboard",
@@ -43,8 +45,8 @@
     "sshAccess": "My SSH access",
     "sshHostGroups": "Host groups",
     "sshHosts": "Hosts",
-    "sshCertificates": "SSH certificates",
-    "sshCas": "SSH CAs"
+    "sshSessions": "Sessions",
+    "sshGateways": "Gateways"
   },
   "userMenu": {
     "profile": "Profile",
@@ -274,7 +276,8 @@
       "est": "EST client",
       "system": "System",
       "cli": "Command-line session",
-      "ssh_host": "SSH host"
+      "ssh_host": "SSH host",
+      "ssh_gateway": "SSH gateway"
     }
   },
   "auditEvents": {
@@ -351,10 +354,11 @@
       "delete": "SSH access rule deleted"
     },
     "ssh_cas": {
-      "create": "SSH CA created",
-      "import": "SSH CA imported",
+      "create": "SSH CA key added",
+      "import": "SSH CA key imported",
+      "activate": "SSH CA key switched",
       "update": "SSH CA changed",
-      "delete": "SSH CA deleted"
+      "delete": "SSH CA key deleted"
     },
     "ssh_certificates": {
       "issue": "SSH certificate issued",
@@ -364,6 +368,30 @@
       "create": "SSH host group created",
       "update": "SSH host group changed",
       "delete": "SSH host group deleted"
+    },
+    "ssh_gateways": {
+      "create": "SSH gateway added",
+      "update": "SSH gateway changed",
+      "delete": "SSH gateway removed",
+      "enroll": "SSH gateway set up",
+      "regenerate_setup_token": "SSH gateway setup token created"
+    },
+    "ssh_sessions": {
+      "approve": "SSH session approved",
+      "deny": "SSH session denied",
+      "connect": "SSH session started",
+      "request_end": "SSH session end requested",
+      "end": "SSH session ended"
+    },
+    "ssh_recordings": {
+      "view": "SSH recording watched",
+      "delete": "SSH recording deleted",
+      "rewrap": "SSH recordings moved to the new master key"
+    },
+    "ssh_user_keys": {
+      "create": "SSH key added",
+      "revoke": "SSH key revoked",
+      "restore": "SSH key restored"
     },
     "ssh_hosts": {
       "create": "SSH host added",
@@ -420,7 +448,8 @@
     "ssh_security_keys": {
       "create": "SSH security key registered",
       "update": "SSH security key renamed",
-      "revoke": "SSH security key revoked"
+      "revoke": "SSH security key revoked",
+      "restore": "SSH security key restored"
     },
     "ssh_security_key_enrollments": {
       "submit": "SSH security key uploaded for approval",
@@ -450,7 +479,11 @@
       "description": "Settings for the whole instance.",
       "name": "Instance name",
       "namePlaceholder": "For example Acme certificates",
-      "nameHint": "A name for this certifly instance."
+      "nameHint": "A name for this certifly instance.",
+      "recordings": "SSH recordings",
+      "recordingsDescription": "How long recordings of SSH sessions are kept.",
+      "retention": "Keep recordings for",
+      "retentionTip": "Older recordings are deleted for good. A shorter time also applies to the recordings you have now."
     }
   },
   "users": {
@@ -497,7 +530,7 @@
     "editUsername": "Edit SSH username",
     "usernameTitle": "SSH username of {name}",
     "usernameSaved": "SSH username of {name} saved",
-    "usernameTip": "The login name this person gets on hosts, in lowercase. System names such as root cannot be used. Principals and rules that use the old name are not changed.",
+    "usernameTip": "The login name this person gets on hosts, in lowercase. System names such as root cannot be used. Rules that name the old login are not changed.",
     "securityKeys": "SSH security keys"
   },
   "errors": {
@@ -556,7 +589,6 @@
     "san_types_required": "Allow at least one SAN type.",
     "invalid_subject_defaults": "Check the subject defaults. The country must be two capital letters; the common name has no default.",
     "common_name_not_allowed": "The common name does not fit the template: it must be a field requests may set, and a host name must match a domain pattern.",
-    "invalid_ttl": "Check the lifetimes: at least 5 minutes, and the default no longer than the maximum.",
     "invalid_key_usages": "Choose at least one key usage that EC keys can have, such as digital signature.",
     "invalid_extended_key_usages": "The extended key usage does not fit what the template issues.",
     "unknown_preset": "This preset does not exist.",
@@ -605,7 +637,7 @@
     "channels_required": "Pick at least one channel.",
     "channel_not_found": "One of the channels no longer exists.",
     "ssh_no_access": "You have no access to this host group.",
-    "ssh_key_policy": "This host group needs a registered YubiKey. Register one in the certifly CLI under Settings → YubiKey.",
+    "ssh_key_policy": "This host group needs a registered YubiKey. Register one in the certifly CLI under Keys.",
     "ssh_attestation_invalid": "The attestation is not valid.",
     "ssh_key_type": "This key type is not accepted. Use Ed25519, ECDSA P-256 or RSA of 2048 bits and more.",
     "ttl_too_long": "The lifetime is longer than this host group allows.",
@@ -625,21 +657,24 @@
     "invalid_extension": "This option is not known.",
     "invalid_key_policy": "Pick one of the listed key policies.",
     "host_group_in_use": "This host group still has hosts. Remove them first.",
-    "ssh_ca_in_use": "This CA still has host groups or certificates.",
+    "ssh_ca_in_use": "Gateways use this key. Switch to the other one first.",
     "member_from_provider": "This person is a member through the identity provider. Change it there.",
     "host_name_not_allowed": "A host name does not match the patterns of this host group.",
-    "invalid_hostname": "Give 1 to 20 valid host names.",
+    "invalid_hostname": "Use valid host names or IP addresses.",
+    "invalid_port": "The port must be from 1 to 65535.",
+    "gateway_name_taken": "Another gateway already has this name.",
     "invalid_host_keys": "Give 1 to 10 host keys, one per line.",
     "invalid_provider_groups": "Provider group names may have up to 200 characters, 50 at most.",
     "cli_login_expired": "This sign-in has expired.",
     "cli_login_denied": "This sign-in was denied.",
     "cli_token_endpoint": "This is not available with a command-line sign-in.",
-    "ssh_key_not_registered": "This YubiKey is not registered. Register it in the certifly CLI under Settings → YubiKey.",
+    "ssh_key_not_registered": "This YubiKey is not registered. Register it in the certifly CLI under Keys.",
     "ssh_key_revoked": "This security key was revoked.",
-    "ssh_key_already_registered": "This key is already registered, or was revoked. Create a new key in the certifly CLI.",
+    "ssh_key_already_registered": "This key is already registered. If it was revoked, restore it instead.",
     "ssh_key_enrollment_expired": "This registration has expired.",
     "ssh_key_enrollment_denied": "This registration was denied.",
-    "ssh_key_enrollment_used": "This registration already has a key."
+    "ssh_key_enrollment_used": "This registration already has a key.",
+    "ssh_ca_limit": "There are already two keys. Remove one first."
   },
   "errorPage": {
     "notFoundTitle": "Page not found",
@@ -1428,16 +1463,14 @@
       "ca_expiring": "CA expiring",
       "issued": "Certificate issued",
       "revoked": "Revoked",
-      "crl_failed": "CRL failed",
-      "ssh_host_expiring": "SSH host certificate expiring"
+      "crl_failed": "CRL failed"
     },
     "eventHints": {
       "expiring": "Checked once a day. Each threshold is sent once per certificate.",
       "ca_expiring": "Checked once a day. Each threshold is sent once per CA certificate.",
       "issued": "Every issued or renewed certificate.",
       "revoked": "Every revoked certificate, and CAs revoked or marked compromised.",
-      "crl_failed": "A CRL could not be built or signed; sent at most once a day per CA.",
-      "ssh_host_expiring": "Checked once a day. Each threshold is sent once per SSH host certificate. A certificate that was already renewed is not reported."
+      "crl_failed": "A CRL could not be built or signed; sent at most once a day per CA."
     },
     "edit": "Edit",
     "delete": "Delete",
@@ -1574,38 +1607,32 @@
       "minutes": "{count} min"
     },
     "units": {
-      "hours": "hours",
-      "days": "days"
+      "hours": "hours"
     },
     "extensions": {
-      "pty": "Terminal (pty)",
-      "port": "Port forwarding",
-      "x11": "X11 forwarding",
-      "agent": "Agent forwarding"
+      "pty": "Terminal",
+      "port": "Port forwarding"
     },
     "keyPolicy": {
       "option": {
-        "any": "Any key",
-        "sk": "YubiKey",
-        "sk_attested": "YubiKey, attested"
+        "any": "Any registered key",
+        "sk": "Security key",
+        "sk_attested": "Genuine YubiKey"
       },
       "short": {
         "any": "Any",
-        "sk": "YubiKey",
-        "sk_attested": "YubiKey, attested"
+        "sk": "Security key",
+        "sk_attested": "Genuine YubiKey"
       },
       "badge": {
-        "sk": "YubiKey required",
-        "sk_attested": "Attested YubiKey required"
+        "sk": "Security key required",
+        "sk_attested": "Genuine YubiKey required"
       }
     },
     "access": {
       "username": "Username",
       "logInAs": "Log in as",
-      "upTo": "Up to",
       "hosts": "Hosts",
-      "certificate": "Certificate",
-      "validFor": "valid {time}",
       "empty": "No SSH access yet",
       "emptyHint": "An admin adds you to a group that has access to a host group.",
       "sessions": "CLI sessions",
@@ -1616,35 +1643,14 @@
       "signedOut": "{name} was signed out",
       "getCli": "Get the CLI",
       "install": "Install with Homebrew",
-      "getCliTip": "The CLI signs your key, keeps the certificate renewed in ssh-agent and lists the hosts you can reach. It signs in through your browser."
-    },
-    "sign": {
-      "button": "Sign my key",
-      "title": "Sign my key",
-      "cliTip": "The certifly CLI signs your key and renews it for you. Install it from My SSH access.",
-      "forPerson": "For",
-      "forMyself": "Myself",
-      "hostGroup": "Host group",
-      "noHostGroups": "No host group to sign for.",
-      "attestedOnly": "This host group needs an attested YubiKey key. Use the certifly CLI to sign it.",
-      "publicKey": "Public key",
-      "publicKeyPlaceholder": "ssh-ed25519 AAAA...",
-      "publicKeyTip": "Paste your public key, the contents of a .pub file such as ~/.ssh/id_ed25519.pub.",
-      "publicKeyTipSk": "This host group needs a YubiKey key. Paste the .pub file of an ed25519-sk or ecdsa-sk key.",
-      "lifetime": "Lifetime",
-      "lifetimeTip": "The host group's default is {default}. The longest it allows is {max}.",
-      "submit": "Sign key",
-      "certificate": "Certificate",
-      "keyId": "Key ID",
-      "validUntil": "Valid until",
-      "download": "Download {name}"
+      "getCliTip": "The CLI lists the hosts you can reach and connects you through the gateway. It signs in through your browser.",
+      "connect": "Connect"
     }
   },
   "sshHostGroups": {
     "create": "New host group",
     "empty": "No host groups yet",
     "chips": {
-      "ca": "SSH CA",
       "patterns": "Patterns",
       "hosts": "Hosts",
       "key": "Key"
@@ -1672,35 +1678,33 @@
     "form": {
       "sections": {
         "general": "General",
-        "user": "User certificates",
-        "host": "Host certificates"
+        "gateway": "Gateway",
+        "access": "Access"
       },
       "name": "Name",
       "namePlaceholder": "Production",
       "slug": "Slug",
-      "slugTip": "Part of every principal, such as prod:root. It cannot be changed later.",
-      "ca": "SSH CA",
-      "caPlaceholder": "Pick an SSH CA",
-      "noCas": "Create an SSH CA first.",
+      "slugTip": "A short name for the API and the audit log. It cannot be changed later.",
       "hostNames": "Host names",
       "hostNamesPlaceholder": "*.prod.corp",
       "hostNamesTip": "The names of the hosts in this group. A host can only join with names that match. * stands for one part of a name, ** for several.",
       "invalidPattern": "Use a host name like web.prod.corp, *.prod.corp or **.prod.corp.",
-      "ttlDefault": "Default lifetime",
-      "ttlMax": "Longest lifetime",
-      "ttlTip": "How long a user certificate lasts. People can ask for less than the longest lifetime.",
-      "defaultAboveMax": "The default cannot be longer than the longest lifetime.",
       "keyPolicy": "Key",
-      "keyPolicyTip": "Any accepts every key. YubiKey needs a hardware key of type ed25519-sk or ecdsa-sk. Attested also checks the YubiKey's attestation, which only the CLI sends.",
+      "keyPolicyTip": "Security key accepts any registered hardware key. Genuine YubiKey also needs proof that Yubico made it, which the certifly CLI sends when it registers the key.",
       "allow": "Allow",
-      "forceCommand": "Force command",
-      "forceCommandTip": "Every login with a certificate from this group runs this command and nothing else.",
-      "sourceAddress": "Source addresses",
+      "forceCommand": "Forced command",
+      "forceCommandTip": "Every connection runs this command instead of a shell.",
+      "sourceAddress": "Allowed addresses",
       "sourceAddressPlaceholder": "10.0.0.0/8",
-      "sourceAddressTip": "Certificates only work when the login comes from one of these addresses or ranges. Leave empty for any address.",
+      "sourceAddressTip": "People can only connect from these addresses or ranges. Leave empty for any address.",
       "invalidAddress": "Use an IP address or a range like 10.0.0.0/8.",
-      "hostTtl": "Lifetime",
-      "hostTtlTip": "How long a host certificate lasts. The host renews it well before it ends."
+      "gateway": "Gateway",
+      "noGateway": "None",
+      "gatewayTip": "People reach the hosts of this group through this gateway.",
+      "approval": "Keep approval for",
+      "approvalTip": "With 0, every connection is approved in the browser. Otherwise an approval also covers further connections with the same key from the same address.",
+      "record": "Record sessions",
+      "recordTip": "Admins can watch what the terminal showed. Of file transfers, only names and sizes are kept."
     }
   },
   "sshRules": {
@@ -1714,7 +1718,7 @@
     "empty": "No access rules yet.",
     "deleted": "Rule deleted",
     "deleteTitle": "Delete the rule for {group}?",
-    "deleteText": "People in the group get no login here with their next certificate. Certificates they hold stay valid until they end.",
+    "deleteText": "People in the group lose these logins, and sessions that used them end.",
     "dialog": {
       "createTitle": "Add rule",
       "editTitle": "Edit rule",
@@ -1725,9 +1729,6 @@
       "invalidLogin": "Use a login name like deploy or root.",
       "ownUsername": "Also as their own username",
       "ownUsernameTip": "Each person can also log in as their own SSH username on these hosts.",
-      "principals": "Principals",
-      "noPrincipals": "None yet",
-      "ownPrincipal": "{'<'}username{'>'}",
       "saved": "Rule saved"
     }
   },
@@ -1747,17 +1748,17 @@
     "label": "Label",
     "labelPlaceholder": "web-rollout",
     "valid": "Valid for",
-    "validTip": "The token can enrol one host within this time, at most 7 days.",
+    "validTip": "One host can join with the token within this time, at most 7 days.",
     "create": "Create token",
     "delete": "Delete",
     "deleted": "Join token deleted",
     "deleteTitle": "Delete {name}?",
-    "deleteText": "It can no longer enrol a host. Hosts that joined with it keep working.",
+    "deleteText": "No host can join with it any more. Hosts that joined with it keep working.",
     "created": {
       "title": "Join token",
       "titleNamed": "Join token {label}",
       "token": "Token",
-      "command": "On the server (as root)",
+      "command": "Run on the host",
       "valid": "Valid",
       "use": "Use",
       "singleUse": "single use",
@@ -1769,7 +1770,7 @@
     "searchPlaceholder": "Search hosts",
     "noMatches": "No hosts match.",
     "empty": "No hosts yet",
-    "emptyHint": "Hosts join with a join token from their host group, or an operator adds them here.",
+    "emptyHint": "Add the hosts people should reach through a gateway.",
     "emptyInGroup": "No hosts in this host group yet.",
     "filters": {
       "add": "Filter",
@@ -1778,11 +1779,8 @@
       "remove": "Remove {name} filter"
     },
     "row": {
-      "cert": "cert {time}",
-      "certExpired": "cert expired",
-      "noCert": "no cert",
-      "seen": "seen {time}",
-      "neverSynced": "never synced"
+      "lastSession": "last session {time}",
+      "noSession": "no sessions yet"
     },
     "dialog": {
       "addTitle": "Add host",
@@ -1794,127 +1792,46 @@
       "hostNames": "Host names",
       "hostNamesPlaceholder": "web-01.prod.corp",
       "hostNamesTip": "Names that match {patterns}.",
-      "hostNamesTipNone": "The host group has no name patterns yet.",
+      "hostNamesTipNone": "This host group has no host names yet. Add some in its settings first.",
       "invalidName": "Use a host name like web-01.prod.corp.",
       "name": "Name",
       "nameTip": "Shown in lists. Defaults to the first host name.",
       "keys": "Host keys",
       "keysPlaceholder": "ssh-ed25519 AAAA...",
-      "keysTip": "One per line, from /etc/ssh/ssh_host_*_key.pub. Changing names or keys revokes the host's certificates."
+      "keysTip": "One per line, from /etc/ssh/ssh_host_*_key.pub. The gateway refuses a host that shows another key.",
+      "address": "Address",
+      "addressTip": "Where the gateway connects to. Leave empty to use the first host name.",
+      "recording": "Recording",
+      "recordingOption": {
+        "group": "As the host group",
+        "on": "Record sessions",
+        "off": "Do not record"
+      },
+      "setup": "Set up the host",
+      "setupTip": "Save the key in this file on the host, add the line to sshd_config and reload sshd. The host then accepts logins from the gateway.",
+      "way": {
+        "command": "With a command",
+        "manual": "By hand"
+      }
     },
     "detail": {
       "back": "Hosts",
       "edit": "Edit",
       "delete": "Delete",
       "deleteTitle": "Delete {name}?",
-      "deleteText": "Its valid certificates are revoked.",
+      "deleteText": "Nobody can reach it through a gateway any more, and open sessions on it end. To add it back, use a new command.",
       "deleted": "{name} deleted",
       "hostGroup": "Host group",
-      "lastSeen": "Last seen",
       "names": "Host names",
       "keys": "Host keys",
-      "current": "Current certificate",
-      "noCertificate": "No certificate yet. The host gets one when it first syncs.",
-      "certificate": "Certificate",
-      "validUntil": "Valid until",
-      "serial": "Serial",
-      "fingerprint": "Fingerprint",
-      "history": "Certificate history",
-      "noHistory": "No certificates yet."
-    }
-  },
-  "sshCerts": {
-    "views": {
-      "all": "All",
-      "user": "User",
-      "host": "Host",
-      "revoked": "Revoked"
+      "lastSession": "Last session",
+      "none": "None yet"
     },
-    "kinds": {
-      "user": "User",
-      "host": "Host"
-    },
-    "searchPlaceholder": "Search key IDs and principals",
-    "noMatches": "No certificates match.",
-    "empty": "No SSH certificates yet",
-    "filters": {
-      "add": "Filter",
-      "status": "Status",
-      "hostGroup": "Host group",
-      "person": "Person",
-      "host": "Host",
-      "all": "All",
-      "remove": "Remove {name} filter"
-    },
-    "columns": {
-      "keyId": "Key ID",
-      "principals": "Principals",
-      "status": "Status",
-      "expires": "Valid until",
-      "actions": "Actions"
-    },
-    "signedOn": "Signed {date}",
-    "expiresIn": "ends {time}",
-    "revokedAgo": "revoked {time}",
-    "moreActions": "More actions",
-    "revoke": {
-      "action": "Revoke",
-      "title": "Revoke this certificate?",
-      "description": "{keyId} goes on the revocation list of its SSH CA. Hosts pick it up with their next sync.",
-      "submit": "Revoke",
-      "revoked": "Certificate revoked"
-    }
-  },
-  "sshCas": {
-    "create": "New SSH CA",
-    "empty": "No SSH CAs yet",
-    "chips": {
-      "key": "Key",
-      "fingerprint": "Fingerprint",
-      "source": "Source",
-      "hostGroups": "Host groups"
-    },
-    "source": {
-      "generated": "Generated",
-      "imported": "Imported"
-    },
-    "new": {
-      "title": "New SSH CA",
-      "created": "{name} created",
-      "general": "General",
-      "name": "Name",
-      "namePlaceholder": "Ops SSH",
-      "slug": "Slug",
-      "slugTip": "Used in the public URLs of the CA key and revocation list. It cannot be changed later.",
-      "description": "Description",
-      "key": "Key",
-      "keyTip": "certifly keeps the private key encrypted and never shows it again. One key signs user and host certificates.",
-      "generate": "Generate",
-      "import": "Import",
-      "keyType": "Key type",
-      "privateKey": "Private key",
-      "privateKeyPlaceholder": "-----BEGIN OPENSSH PRIVATE KEY-----",
-      "privateKeyTip": "An unencrypted OpenSSH or PKCS#8 private key. Ed25519, ECDSA P-256 and P-384 and RSA of 2048 bits and more work.",
-      "submit": "Create SSH CA",
-      "submitImport": "Import SSH CA"
-    },
-    "detail": {
-      "back": "SSH CAs",
-      "edit": "Edit",
-      "editTitle": "Edit SSH CA",
-      "saved": "SSH CA saved",
-      "delete": "Delete",
-      "deleteTitle": "Delete {name}?",
-      "deleteText": "The key is destroyed. A CA with host groups or certificates cannot be deleted.",
-      "deleted": "{name} deleted",
-      "publicKey": "Public key",
-      "downloadPub": "Download .pub",
-      "krl": "KRL",
-      "manual": "Manual setup",
-      "manualTip": "For hosts without the CLI. Save the public key and the revocation list on the host, add the sshd_config lines and reload sshd. Add the known_hosts line on the machines that connect.",
-      "sshdConfig": "sshd_config",
-      "knownHosts": "known_hosts",
-      "hostGroups": "Host groups"
+    "command": {
+      "label": "Run on the host",
+      "tip": "It sets up sshd and registers the host with its full host name and keys. If something is wrong, it changes nothing. Add --name web-01.prod.corp to register another name.",
+      "waiting": "Waiting for the host",
+      "create": "Create command"
     }
   },
   "groups": {
@@ -1975,11 +1892,24 @@
     "closeTab": "You can close this tab.",
     "expiredTitle": "This sign-in has expired"
   },
+  "sshSessionApproval": {
+    "title": "Approve SSH session",
+    "host": "Host",
+    "login": "Login",
+    "from": "From",
+    "code": "Code",
+    "deny": "Deny",
+    "approve": "Approve",
+    "approvedTitle": "SSH session approved",
+    "deniedTitle": "SSH session denied",
+    "closeTab": "Go back to the terminal. You can close this tab.",
+    "expiredTitle": "This request has expired"
+  },
   "sshSecurityKeys": {
     "title": "SSH security keys",
-    "description": "YubiKeys you registered from the certifly CLI. Host groups that require a security key only accept these. Register a new one in the CLI: Settings → YubiKey.",
+    "description": "YubiKeys you registered from the certifly CLI. Host groups that require a security key only accept these. Register a new one in the CLI under Keys.",
     "userDescription": "YubiKeys {name} registered from the certifly CLI.",
-    "empty": "No security keys yet. In the certifly CLI, open Settings → YubiKey → Register.",
+    "empty": "No security keys yet. In the certifly CLI, open Keys and choose Register YubiKey.",
     "emptyUser": "{name} has no security keys.",
     "genuine": "Genuine YubiKey",
     "securityKey": "Security key",
@@ -1993,9 +1923,9 @@
     "name": "Name",
     "revoke": "Revoke",
     "revokeTitle": "Revoke {name}?",
-    "revokeDescription": "certifly stops signing this key. SSH sessions that are already open stay open. | certifly stops signing this key, and its valid certificate goes onto the revocation list right away. SSH sessions that are already open stay open. | certifly stops signing this key, and its {count} valid certificates go onto the revocation list right away. SSH sessions that are already open stay open.",
     "revokeConfirm": "Revoke key",
-    "revokedToast": "Security key revoked"
+    "revokedToast": "Security key revoked",
+    "restore": "Restore"
   },
   "securityKeyApproval": {
     "title": "Register a YubiKey?",
@@ -2012,5 +1942,182 @@
     "deniedTitle": "Registration denied",
     "closeTab": "Go back to the terminal. You can close this tab.",
     "expiredTitle": "This registration has expired"
+  },
+  "sshUserKeys": {
+    "title": "SSH keys",
+    "yubikeys": "YubiKeys",
+    "tip": "The gateway recognises you by these keys.",
+    "add": "Add key",
+    "added": "Key added",
+    "namePlaceholder": "Laptop",
+    "empty": "No SSH keys yet.",
+    "emptyUser": "{name} has no SSH keys.",
+    "addedOn": "Added {date}",
+    "revokedOn": "Revoked {date}",
+    "revokeText": "The gateway stops accepting this key, and sessions opened with it end.",
+    "revokedToast": "Key revoked",
+    "restoredToast": "Key restored"
+  },
+  "sshReplay": {
+    "play": "Play",
+    "pause": "Pause",
+    "position": "Position",
+    "live": "Live",
+    "speed": "Speed: {speed}x",
+    "cut": "This recording is too long to show in full.",
+    "loading": "Loading the recording"
+  },
+  "sshSessions": {
+    "everyone": "Everyone",
+    "deletedUser": "Deleted user",
+    "loginOnHost": "{login} on {host}",
+    "empty": "No SSH sessions yet",
+    "emptyHint": "Connections through a gateway show up here.",
+    "noMatches": "No sessions match.",
+    "filters": {
+      "status": "Status",
+      "all": "All",
+      "remove": "Remove status filter"
+    },
+    "status": {
+      "active": "Running",
+      "pending": "Waiting for approval",
+      "approved": "Connecting",
+      "denied": "Denied",
+      "ended": "Ended",
+      "expired": "Expired"
+    },
+    "reason": {
+      "closed": "Closed by the user",
+      "host_unreachable": "Host not reachable",
+      "host_key_changed": "Host key does not match",
+      "host_login_failed": "Host refused the login",
+      "recording_failed": "Recording failed",
+      "gateway_stopped": "Gateway stopped",
+      "gateway_removed": "Gateway removed",
+      "denied": "Denied",
+      "ended_by_user": "Ended by the user",
+      "ended_by_admin": "Ended by an admin",
+      "access_removed": "Access was removed",
+      "lost": "Gateway lost contact"
+    },
+    "detail": {
+      "user": "User",
+      "host": "Host",
+      "login": "Login",
+      "from": "From",
+      "gateway": "Gateway",
+      "key": "Key",
+      "started": "Started",
+      "requested": "Requested",
+      "duration": "Duration",
+      "reason": "Ended because",
+      "recorded": "Recorded",
+      "end": "End session",
+      "endTitle": "End this session?",
+      "endText": "The connection closes within seconds. Programs running in it are stopped.",
+      "ending": "The session is ending"
+    },
+    "recordings": {
+      "title": "Recordings",
+      "kind": {
+        "shell": "Shell",
+        "command": "Command",
+        "sftp": "SFTP",
+        "port_forwarding": "Port forwarding"
+      },
+      "waiting": "Nothing recorded yet.",
+      "empty": "No recordings. They may have been deleted.",
+      "delete": "Delete recording",
+      "deleteTitle": "Delete this recording?",
+      "deleteText": "It cannot be recovered.",
+      "deleted": "Recording deleted"
+    }
+  },
+  "sshGateways": {
+    "add": "Add gateway",
+    "edit": "Edit",
+    "newToken": "New setup token",
+    "delete": "Remove",
+    "actions": "Gateway actions",
+    "address": "Address",
+    "version": "Version",
+    "lastSeen": "Last seen",
+    "hostKey": "Host key",
+    "empty": "No gateways yet",
+    "emptyHint": "People reach your hosts through a gateway. It runs on your jump host or next to certifly.",
+    "deleted": "{name} removed",
+    "deleteTitle": "Remove {name}?",
+    "deleteText": "Its sessions end, and nobody reaches the hosts behind it until their host groups use another gateway.",
+    "state": {
+      "waiting": "Not set up",
+      "online": "Online",
+      "offline": "Offline"
+    },
+    "dialog": {
+      "editTitle": "Edit gateway",
+      "name": "Name",
+      "namePlaceholder": "Jump host",
+      "host": "Address",
+      "hostTip": "The name or IP address people connect to.",
+      "port": "Port",
+      "addresses": "Connects from",
+      "addressesTip": "The IP addresses your hosts see when the gateway connects to them. Logins work from nowhere else."
+    },
+    "setup": {
+      "title": "Set up {name}",
+      "token": "Setup token",
+      "command": "Run on the gateway server",
+      "valid": "Valid for",
+      "use": "Use",
+      "once": "Once"
+    }
+  },
+  "sshCaKeys": {
+    "title": "SSH CA",
+    "tip": "Hosts trust this key, so gateways can log in to them. The private key never leaves certifly.",
+    "publicKey": "Public key",
+    "hostCommand": "Run on every host",
+    "role": {
+      "current": "Current key",
+      "next": "New key",
+      "previous": "Old key"
+    },
+    "next": {
+      "next": "Put the new key on every host, then switch. Until then, gateways keep using the current key.",
+      "previous": "Gateways use the current key now. If a host refuses them, switch back. When all hosts work, remove the old key."
+    },
+    "add": {
+      "button": "Replace key",
+      "title": "Replace the SSH CA key?",
+      "text": "certifly makes a new key next to the current one. Nothing changes for your hosts until you switch."
+    },
+    "switch": {
+      "next": {
+        "button": "Switch to new key",
+        "title": "Switch to the new key?",
+        "text": "Gateways can no longer log in to hosts that do not have the new key yet. You can switch back."
+      },
+      "previous": {
+        "button": "Switch back",
+        "title": "Switch back to the old key?",
+        "text": "Gateways use the old key again. Every host that still has it works."
+      }
+    },
+    "remove": {
+      "next": {
+        "button": "Remove new key",
+        "title": "Remove the new key?",
+        "text": "It cannot be brought back. Gateways keep using the current key."
+      },
+      "previous": {
+        "button": "Remove old key",
+        "title": "Remove the old key?",
+        "text": "It cannot be brought back, and you can no longer switch back. Hosts keep trusting it until you update their key file."
+      }
+    },
+    "added": "New key added",
+    "switched": "Gateways use the other key now",
+    "removed": "Key removed"
   }
 }

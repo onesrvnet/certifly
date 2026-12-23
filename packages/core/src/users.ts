@@ -6,7 +6,6 @@ import type { Context } from './context'
 import { type CursorInput, byName, keyset, paged } from './cursor'
 import { ConflictError, NotFoundError, ValidationError } from './errors'
 import { type Actor, authorize, peoplePolicy, type Role, userPolicy } from './policies'
-import { revokeUserSshCertificates } from './ssh-certificates'
 import { setUsername } from './usernames'
 
 export type UserRow = typeof schema.users.$inferSelect
@@ -149,10 +148,9 @@ export async function deactivateUser(ctx: Context, actor: Actor, id: string) {
       .returning({ id: schema.invites.id })
     await revokeUserSessions(ctx, actor, fresh, tx)
     await tx.update(schema.cliSessions).set({ revoked_at: new Date() }).where(and(eq(schema.cliSessions.user_id, fresh.id), isNull(schema.cliSessions.revoked_at)))
-    const ssh_certificates_revoked = await revokeUserSshCertificates(ctx, tx, actor, fresh.id)
     await recordEvent(
       ctx,
-      eventFor(actor, 'users.deactivate', { type: 'user', id: fresh.id }, { api_keys_deleted: keys.length, invites_deleted: invites.length, ssh_certificates_revoked }),
+      eventFor(actor, 'users.deactivate', { type: 'user', id: fresh.id }, { api_keys_deleted: keys.length, invites_deleted: invites.length }),
       tx,
     )
     return row!

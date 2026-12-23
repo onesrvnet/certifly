@@ -33,9 +33,6 @@ func gradient(s string, bold bool, stops ...color.Color) string {
 	return b.String()
 }
 
-// logo is "◆ certifly" in the brand gradient.
-func (t Theme) logo() string { return gradient("◆ certifly", true, t.Brand, t.Accent) }
-
 // fit pads or cuts a styled line to exactly width cells.
 func fit(line string, width int) string {
 	w := ansi.StringWidth(line)
@@ -153,10 +150,4 @@ func (t Theme) dot(state string) string {
 }
 
 // hints renders key hints spaced out for a border or footer.
-func (t Theme) hints(pairs [][2]string) string {
-	var out []string
-	for _, p := range pairs {
-		out = append(out, t.Key.Render(p[0])+" "+t.Hint.Render(p[1]))
-	}
-	return strings.Join(out, "   ")
-}
+func (t Theme) hints(pairs [][2]string) string { return (&ui{theme: t}).hints(pairs) }

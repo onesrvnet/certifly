@@ -73,11 +73,12 @@ export async function updateGroup(ctx: Context, actor: Actor, id: string, input:
   }
 }
 
-/** Deleting a group also removes the access rules built on it. */
+/** Deleting a group also removes the access rules built on it. SSH sessions that relied on them end. */
 export async function deleteGroup(ctx: Context, actor: Actor, id: string): Promise<void> {
   authorize(sshAccessPolicy, actor, 'manage', undefined)
   assertStepUp(actor)
   await withTransaction(ctx, async (tx) => {
+    // Read first: deleting the group deletes its memberships.
     const [row] = await tx.delete(schema.groups).where(eq(schema.groups.id, id)).returning()
     if (!row) throw new NotFoundError('Group not found')
     await recordEvent(ctx, eventFor(actor, 'groups.delete', subjectOf(id), { name: row.name }), tx)
@@ -141,7 +142,7 @@ export async function addGroupMember(ctx: Context, actor: Actor, group_id: strin
   })
 }
 
-/** Remove a manually added member. Members that come from the identity provider leave with their provider group. */
+/** Remove a manually added member; SSH sessions they had through the group end. Members that come from the identity provider leave with their provider group. */
 export async function removeGroupMember(ctx: Context, actor: Actor, group_id: string, user_id: string): Promise<void> {
   authorize(sshAccessPolicy, actor, 'manage', undefined)
   assertStepUp(actor)
@@ -185,7 +186,8 @@ export async function syncProviderGroups(ctx: Context, user: { id: string; role:
       )
       .returning({ group_id: schema.groupMembers.group_id })
     if (added || stale.length) {
-      await recordEvent(ctx, eventFor({ id: user.id, role: user.role, kind: 'session', reauth_at: null }, 'group_members.sync', { type: 'user', id: user.id }, { added, removed: stale.length }), tx)
+      const actor: Actor = { id: user.id, role: user.role, kind: 'session', reauth_at: null }
+      await recordEvent(ctx, eventFor(actor, 'group_members.sync', { type: 'user', id: user.id }, { added, removed: stale.length }), tx)
     }
   })
 }

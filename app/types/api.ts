@@ -23,7 +23,7 @@ interface CaCreateCommon {
   crl_validity_hours?: number
   crl_overlap_hours?: number
 }
-export type AuditActorType = 'user' | 'api_key' | 'acme' | 'est' | 'system' | 'cli' | 'ssh_host'
+export type AuditActorType = 'user' | 'api_key' | 'acme' | 'est' | 'system' | 'cli' | 'ssh_host' | 'ssh_gateway'
 /** What a template's EKUs amount to, for a short label: from the server, never sent back. */
 export type TemplateUsageHint = 'server' | 'client' | 'server_client' | 'other'
 export type TemplateStatus = 'active' | 'archived'
@@ -36,7 +36,7 @@ export type CertificateStatus = 'active' | 'revoked' | 'expired' | 'superseded'
 export type CertificateSource = 'ui' | 'api' | 'acme' | 'est' | 'import'
 export type LeafRevocationReason = 'unspecified' | 'key_compromise' | 'ca_compromise' | 'affiliation_changed' | 'superseded' | 'cessation_of_operation' | 'privilege_withdrawn'
 export type CaRevocationReason = 'unspecified' | 'key_compromise' | 'ca_compromise' | 'affiliation_changed' | 'superseded' | 'cessation_of_operation'
-export type AlertEventName = 'expiring' | 'issued' | 'revoked' | 'ca_expiring' | 'crl_failed' | 'ssh_host_expiring'
+export type AlertEventName = 'expiring' | 'issued' | 'revoked' | 'ca_expiring' | 'crl_failed'
 export type AlertDeliveryStatus = 'pending' | 'sent' | 'retrying' | 'failed'
 export interface AlertRuleInput {
   name: string
@@ -96,13 +96,13 @@ export interface TrustBundleTraefikInput {
 export interface SshHostGroupSettings {
   description?: string
   host_patterns?: string[]
-  user_ttl_default_seconds?: number
-  user_ttl_max_seconds?: number
   user_extensions?: string[]
   force_command?: string | null
   source_address?: string[]
   key_policy?: 'any' | 'sk' | 'sk_attested'
-  host_ttl_seconds?: number
+  gateway_id?: string | null
+  approval_ttl_seconds?: number
+  record_sessions?: boolean
 }
 
 export interface RpcInput {
@@ -134,7 +134,7 @@ export interface RpcInput {
   'api_keys.create': { name: string; expires_at?: string | null }
   'api_keys.delete': { id: string }
   'settings.list': Record<string, never>
-  'settings.update': { key: 'instance.name'; value: string }
+  'settings.update': { key: 'instance.name'; value: string } | { key: 'ssh.recording_retention_days'; value: number }
   'certificate_authorities.list': { cursor?: string; limit?: number }
   'certificate_authorities.get': { id: string }
   'certificate_authorities.create':
@@ -211,15 +211,14 @@ export interface RpcInput {
     cursor?: string
     limit?: number
   }
-  'ssh_cas.list': { cursor?: string; limit?: number }
-  'ssh_cas.get': { id: string }
-  'ssh_cas.create': { name: string; slug: string; description?: string; key_algorithm?: 'ed25519' | 'ecdsa-p256' | 'rsa-4096' }
-  'ssh_cas.import': { name: string; slug: string; description?: string; private_key: string }
-  'ssh_cas.update': { id: string; name?: string; description?: string }
+  'ssh_cas.list': Record<string, never>
+  'ssh_cas.create': { key_algorithm?: 'ed25519' | 'ecdsa-p256' | 'rsa-4096' }
+  'ssh_cas.import': { private_key: string }
+  'ssh_cas.update': { id: string; role: 'current' }
   'ssh_cas.delete': { id: string }
-  'ssh_host_groups.list': { ssh_ca_id?: string; cursor?: string; limit?: number }
+  'ssh_host_groups.list': { cursor?: string; limit?: number }
   'ssh_host_groups.get': { id: string }
-  'ssh_host_groups.create': { name: string; slug: string; ssh_ca_id: string } & SshHostGroupSettings
+  'ssh_host_groups.create': { name: string; slug: string } & SshHostGroupSettings
   'ssh_host_groups.update': { id: string; name?: string } & SshHostGroupSettings
   'ssh_host_groups.delete': { id: string }
   'ssh_access_rules.list': { host_group_id?: string; group_id?: string; cursor?: string; limit?: number }
@@ -236,25 +235,12 @@ export interface RpcInput {
   'group_members.delete': { group_id: string; user_id: string }
   'ssh_hosts.list': { host_group_id?: string; query?: string; cursor?: string; limit?: number }
   'ssh_hosts.get': { id: string }
-  'ssh_hosts.create': { host_group_id: string; name?: string; hostnames: string[]; public_keys: string[] }
-  'ssh_hosts.update': { id: string; name?: string; host_group_id?: string; hostnames?: string[]; public_keys?: string[] }
+  'ssh_hosts.create': { host_group_id: string; name?: string; hostnames: string[]; public_keys: string[]; address?: string | null; port?: number }
+  'ssh_hosts.update': { id: string; name?: string; host_group_id?: string; hostnames?: string[]; public_keys?: string[]; address?: string | null; port?: number; record_sessions?: boolean | null }
   'ssh_hosts.delete': { id: string }
   'ssh_join_tokens.list': { host_group_id?: string; status?: 'open' | 'used' | 'expired'; cursor?: string; limit?: number }
   'ssh_join_tokens.create': { host_group_id: string; label?: string; ttl_seconds?: number }
   'ssh_join_tokens.delete': { id: string }
-  'ssh_certificates.list': {
-    kind?: 'user' | 'host'
-    user_id?: string
-    host_id?: string
-    host_group_id?: string
-    ssh_ca_id?: string
-    status?: 'active' | 'revoked' | 'expired'
-    cursor?: string
-    limit?: number
-  }
-  'ssh_certificates.get': { id: string }
-  'ssh_certificates.revoke': { id: string; reason?: string }
-  'ssh_user_certificates.sign': { host_group_id: string; public_key: string; ttl_seconds?: number; for_user_id?: string }
   'ssh_access.get': Record<string, never>
   'ssh_hosts.reachable': { cursor?: string; limit?: number }
   'cli_logins.get': { login_id: string }
@@ -268,6 +254,25 @@ export interface RpcInput {
   'ssh_security_keys.list': { user_id?: string }
   'ssh_security_keys.update': { id: string; name: string }
   'ssh_security_keys.revoke': { id: string }
+  'ssh_security_keys.restore': { id: string }
+  'ssh_user_keys.list': { user_id?: string }
+  'ssh_user_keys.create': { name: string; public_key: string }
+  'ssh_user_keys.revoke': { id: string }
+  'ssh_user_keys.restore': { id: string }
+  'ssh_gateways.list': { cursor?: string; limit?: number }
+  'ssh_gateways.create': { name: string; public_host: string; public_port?: number; source_addresses: string[] }
+  'ssh_gateways.update': { id: string; name?: string; public_host?: string; public_port?: number; source_addresses?: string[] }
+  'ssh_gateways.regenerate_setup_token': { id: string }
+  'ssh_gateways.delete': { id: string }
+  'ssh_sessions.list': { user_id?: string; host_id?: string; status?: 'pending' | 'approved' | 'denied' | 'active' | 'ended'; cursor?: string; limit?: number }
+  'ssh_sessions.get': { id: string }
+  'ssh_sessions.end': { id: string }
+  'ssh_recordings.list': { session_id: string }
+  'ssh_recordings.get': { id: string; index?: number; offset?: number }
+  'ssh_recordings.delete': { id: string }
+  'ssh_session_requests.get': { id: string }
+  'ssh_session_requests.approve': { id: string }
+  'ssh_session_requests.deny': { id: string }
 }
 
 export type RpcName = keyof RpcInput
@@ -317,10 +322,13 @@ export type Group = RpcOutput<'groups.list'>['data'][number]
 export type GroupMember = RpcOutput<'group_members.list'>['data'][number]
 export type SshHost = RpcOutput<'ssh_hosts.list'>['data'][number]
 export type SshJoinToken = RpcOutput<'ssh_join_tokens.list'>['data'][number]
-export type SshCertificate = RpcOutput<'ssh_certificates.list'>['data'][number]
 export type CliLogin = RpcOutput<'cli_logins.get'>['data']
 export type CliSession = RpcOutput<'cli_sessions.list'>['data'][number]
 export type SshSecurityKey = RpcOutput<'ssh_security_keys.list'>['data'][number]
+export type SshUserKey = RpcOutput<'ssh_user_keys.list'>['data'][number]
+export type SshGateway = RpcOutput<'ssh_gateways.list'>['data'][number]
+export type SshSession = RpcOutput<'ssh_sessions.get'>['data']
+export type SshRecording = RpcOutput<'ssh_recordings.list'>['data'][number]
 export type SshSecurityKeyEnrollment = RpcOutput<'ssh_security_key_enrollments.get'>['data']
 
 export type CertificateSort = 'newest' | 'expiry' | 'name'

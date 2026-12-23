@@ -7,7 +7,7 @@ import type { SshJoinToken } from '~/types/api'
 
 /**
  * The join tokens of one host group: when each expires and whether it was used. New tokens are
- * shown once with the command that enrols a host.
+ * shown once with the command that sets up and registers a host.
  */
 const props = defineProps<{ hostGroup: { id: string; name: string } }>()
 const { t, locale } = useI18n()
@@ -52,11 +52,10 @@ function openCreate() {
 const create = useAction(async () => {
   const res = await rpc('ssh_join_tokens.create', { host_group_id: props.hostGroup.id, label: label.value.trim() || undefined, ttl_seconds: ttlSeconds.value })
   const token = res.data.token ?? ''
-  const server = window.location.origin
   secret.value = {
     title: res.data.label ? t('sshJoinTokens.created.titleNamed', { label: res.data.label }) : t('sshJoinTokens.created.title'),
     fields: [{ label: t('sshJoinTokens.created.token'), value: token }],
-    example: { label: t('sshJoinTokens.created.command'), value: `certifly host join --server ${server} ${token}` },
+    example: { label: t('sshJoinTokens.created.command'), value: sshJoinCommand(window.location.origin, token) },
     facts: [
       { label: t('sshJoinTokens.created.valid'), value: duration(ttlSeconds.value) },
       { label: t('sshJoinTokens.created.use'), value: t('sshJoinTokens.created.singleUse') },

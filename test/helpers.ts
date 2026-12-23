@@ -185,20 +185,23 @@ export async function waitFor<T>(check: () => Promise<T | null | undefined | fal
  * core run directly against the test database, as a worker or the cron role would. `jobs`
  * collects what it queues instead of sending it to pg-boss.
  */
-export async function coreContext() {
-  const [{ drizzle }, { schema }, { LocalKeyProvider, loadKeyvaultConfig }, { createMailer }] = await Promise.all([
+export async function coreContext(keys: { master_key?: string; previous_master_keys?: string } = {}) {
+  const [{ drizzle }, { schema }, { DataVault, LocalKeyProvider, loadKeyvaultConfig }, { createMailer }, { FileRecordingStore }] = await Promise.all([
     import('drizzle-orm/postgres-js'),
     import('@certifly/db'),
     import('@certifly/keyvault'),
     import('@certifly/core/mailer'),
+    import('@certifly/core/recording-store'),
   ])
   const sql = postgres(process.env.DATABASE_URL!, { max: 2, onnotice: () => {} })
   const db = drizzle(sql, { schema, casing: 'snake_case' })
-  const config = await loadKeyvaultConfig({ master_key: process.env.CERTIFLY_MASTER_KEY!, session_secret: process.env.SECRET_KEY! })
+  const config = await loadKeyvaultConfig({ master_key: process.env.CERTIFLY_MASTER_KEY!, ...keys, session_secret: process.env.SECRET_KEY! })
   const jobs: { name: string; data: unknown }[] = []
   const ctx = {
     db,
     keys: new LocalKeyProvider(config),
+    data_vault: new DataVault(config),
+    recordings: new FileRecordingStore(process.env.RECORDINGS_DIR!),
     mailer: createMailer({ MAIL_OUTBOX_DIR: process.env.MAIL_OUTBOX_DIR }),
     base_url: process.env.URL!,
     pki_base_url: process.env.URL!,
