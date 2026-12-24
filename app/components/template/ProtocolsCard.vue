@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { KeyRoundIcon, PlusIcon } from '@lucide/vue'
+import { KeyRoundIcon, PlusIcon, TriangleAlertIcon } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 
 import type { OnceSecret } from '~/components/OnceSecretDialog.vue'
@@ -47,6 +47,30 @@ const { data: estCredentials, refresh: refreshEst } = await useLazyAsyncData(
     return res.data.map((c): Credential => ({ id: c.id, name: c.name, handle: c.username, last_used_at: c.last_used_at, revoked_at: c.revoked_at, can_revoke: auth.can(c.id, 'revoke') }))
   },
   { default: () => [] as Credential[], watch: [() => props.template.allow_est] },
+)
+// Why recent ACME orders failed: the client often only says that they did.
+const MAX_FAILURES = 5
+const FAILURE_DAYS = 7
+const { data: failures } = await useLazyAsyncData(
+  `template-acme-failures-${props.template.id}`,
+  async () => {
+    if (!props.template.allow_acme) return []
+    const res = await rpc('acme_orders.list', { template_id: props.template.id, status: 'invalid', limit: MAX_FAILURES })
+    const since = Date.now() - FAILURE_DAYS * 24 * 60 * 60 * 1000
+    return res.data
+      .filter((order) => new Date(order.updated_at).getTime() >= since)
+      .flatMap((order) =>
+        order.failures.map((failure, i) => ({
+          key: `${order.id}-${i}`,
+          name: failure.identifier.value,
+          at: order.updated_at,
+          reason: failure.error?.detail ?? '',
+          port: failure.error?.type === 'connection' ? (failure.challenge_type === 'http-01' ? 80 : 443) : null,
+        })),
+      )
+      .slice(0, MAX_FAILURES)
+  },
+  { default: () => [], watch: [() => props.template.allow_acme] },
 )
 const credentials = (kind: Kind) => (kind === 'acme' ? eabKeys.value : estCredentials.value)
 
@@ -148,6 +172,23 @@ const url = (kind: Kind) => (kind === 'acme' ? props.template.acme_directory_url
                 <Badge v-if="credential.revoked_at" variant="outline" class="text-muted-foreground">{{ t('templates.protocols.revokedBadge') }}</Badge>
                 <span v-else class="text-xs text-muted-foreground">{{ lastUsed(credential) }}</span>
                 <Button v-if="!credential.revoked_at && credential.can_revoke" variant="ghost" size="sm" class="h-7 text-destructive" @click="revoking = { kind, credential }">{{ t('templates.protocols.revoke') }}</Button>
+              </li>
+            </ul>
+          </div>
+
+          <div v-if="kind === 'acme' && failures.length" class="flex flex-col gap-2">
+            <span class="text-xs text-muted-foreground">{{ t('templates.protocols.acme.failures') }}</span>
+            <ul class="divide-y rounded-md border">
+              <li v-for="(failure, i) in failures" :key="failure.key" class="flex gap-3 px-3 py-2.5 text-sm">
+                <TriangleAlertIcon class="mt-0.5 size-4 shrink-0 text-warning" />
+                <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <div class="flex flex-wrap items-baseline justify-between gap-x-3">
+                    <span class="font-medium break-all">{{ failure.name }}</span>
+                    <LocalTime :value="failure.at" class="text-xs text-muted-foreground" />
+                  </div>
+                  <span class="break-words">{{ failure.reason }}</span>
+                  <span v-if="i === 0 && failure.port" class="text-muted-foreground">{{ t('templates.protocols.acme.failurePort', { port: failure.port }) }}</span>
+                </div>
               </li>
             </ul>
           </div>

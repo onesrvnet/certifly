@@ -560,6 +560,37 @@ describe('acme', async () => {
       expect(await messageOf(c.client.finalizeOrder(order, csr))).toMatch(/not ready/i)
     })
 
+    it('lists failed orders with the reason, per template, for everyone who can read it', async () => {
+      const w = await world()
+      const c = await newClient(w)
+      const open = await c.client.createOrder({ identifiers: [{ type: 'dns', value: 'localhost' }] })
+      const order = await c.client.createOrder({ identifiers: [{ type: 'dns', value: 'localhost' }] })
+      const [authz] = await c.client.getAuthorizations(order)
+      const challenge = authz!.challenges.find((ch: any) => ch.type === 'http-01')!
+      await c.client.completeChallenge(challenge)
+      await messageOf(c.client.waitForValidStatus(challenge))
+
+      const failed = await w.viewer.rpc('acme_orders.list', { template_id: w.web.id, status: 'invalid' })
+      expect(failed.status).toBe(200)
+      expect(failed.body.data).toHaveLength(1)
+      expect(failed.body.data[0]).toMatchObject({
+        id: order.url.split('/').pop(),
+        status: 'invalid',
+        identifiers: [{ type: 'dns', value: 'localhost' }],
+        failures: [{ identifier: { type: 'dns', value: 'localhost' }, challenge_type: 'http-01', error: { type: 'unauthorized', detail: 'The challenge URL answered with status 404' } }],
+      })
+      expect(JSON.stringify(failed.body)).not.toContain(challenge.token)
+
+      const first = await w.viewer.rpc('acme_orders.list', { template_id: w.web.id, limit: 1 })
+      const second = await w.viewer.rpc('acme_orders.list', { template_id: w.web.id, limit: 1, cursor: first.body.next_cursor })
+      expect([...first.body.data, ...second.body.data].map((row: any) => row.id)).toEqual([order, open].map((o) => o.url.split('/').pop()))
+      expect(second.body.data[0].failures).toEqual([])
+
+      expect((await w.viewer.rpc('acme_orders.list', { template_id: w.other.id })).body.data).toEqual([])
+      expect((await w.viewer.rpc('acme_orders.list', { template_id: crypto.randomUUID() })).status).toBe(404)
+      expect((await new Client().rpc('acme_orders.list', { template_id: w.web.id })).status).toBe(401)
+    })
+
     it('does not start a second challenge of an authorization, and ignores a ready signal after it is decided', async () => {
       const w = await world()
       const c = await newClient(w)

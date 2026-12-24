@@ -29,6 +29,7 @@ import { eventFor, recordEvent, withTransaction } from './audit'
 import { assertStepUp } from './auth/sessions'
 import { issueCertificateAs, type ProtocolRequester, requestEvent, sanViolations } from './certificates'
 import type { Context } from './context'
+import { type CursorInput, keyset, paged } from './cursor'
 import { decryptSecret, encryptSecret, randomToken } from './crypto'
 import { AppError, ConflictError, isUniqueViolation, NotFoundError, ValidationError } from './errors'
 import { type Actor, authorize, templatePolicy } from './policies'
@@ -807,6 +808,53 @@ export async function listAcmeEabKeys(ctx: Context, actor: Actor, template_id: s
   await templateById(ctx, template_id)
   const k = schema.acmeEabKeys
   return ctx.db.select().from(k).where(eq(k.template_id, template_id)).orderBy(desc(k.created_at), desc(k.id))
+}
+
+export interface AcmeOrderListRow extends AcmeOrderRow {
+  /** The challenges that failed, with the name each was for. */
+  failures: { identifier: AcmeIdentifier; challenge_type: AcmeChallengeRow['type']; error: Record<string, unknown> | null }[]
+}
+
+export interface ListAcmeOrdersInput extends CursorInput {
+  template_id: string
+  status?: AcmeOrderRow['status']
+}
+
+/** The orders placed through a template, newest first, with the reason each failed check gave. */
+export async function listAcmeOrders(ctx: Context, actor: Actor, input: ListAcmeOrdersInput) {
+  authorize(templatePolicy, actor, 'read', undefined)
+  await templateById(ctx, input.template_id)
+  const o = schema.acmeOrders
+  const page = keyset(
+    [
+      { expr: o.created_at, type: 'timestamptz', direction: 'desc' },
+      { expr: o.id, type: 'uuid', direction: 'desc' },
+    ],
+    input,
+  )
+  const found = await ctx.db
+    .select({ cursor_keys: page.keys, order: o })
+    .from(o)
+    .innerJoin(schema.acmeAccounts, eq(schema.acmeAccounts.id, o.account_id))
+    .where(and(eq(schema.acmeAccounts.template_id, input.template_id), input.status ? eq(o.status, input.status) : undefined, page.where))
+    .orderBy(...page.orderBy)
+    .limit(page.limit)
+  const { rows, next_cursor } = paged(found, input.limit)
+  const ids = rows.map((row) => row.order.id)
+  const a = schema.acmeAuthorizations
+  const c = schema.acmeChallenges
+  const failed = ids.length
+    ? await ctx.db
+        .select({ order_id: a.order_id, identifier: a.identifier, challenge_type: c.type, error: c.error })
+        .from(c)
+        .innerJoin(a, eq(a.id, c.authorization_id))
+        .where(and(inArray(a.order_id, ids), eq(c.status, 'invalid')))
+        .orderBy(asc(c.updated_at), asc(c.id))
+    : []
+  return {
+    rows: rows.map(({ order }): AcmeOrderListRow => ({ ...order, failures: failed.filter((f) => f.order_id === order.id).map(({ order_id: _, ...failure }) => failure) })),
+    next_cursor,
+  }
 }
 
 /**

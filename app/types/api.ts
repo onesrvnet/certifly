@@ -181,6 +181,7 @@ export interface RpcInput {
   'acme_eab_keys.list': { template_id: string }
   'acme_eab_keys.create': { template_id: string; name: string }
   'acme_eab_keys.revoke': { id: string }
+  'acme_orders.list': { template_id: string; status?: 'pending' | 'ready' | 'processing' | 'valid' | 'invalid'; cursor?: string; limit?: number }
   'est_credentials.list': { template_id: string }
   'est_credentials.create': { template_id: string; name: string }
   'est_credentials.revoke': { id: string }

@@ -9,7 +9,7 @@ import type { UserRow } from './users'
 import type { schema } from '@certifly/db'
 import { type CertificateDetail, type CertificateGroup, type CertificateListRow, effectiveStatus, type IssueResult } from './certificates'
 import { alertPolicy, certificatePolicy, sshAccessPolicy, sshCaPolicy, sshHostGroupPolicy, sshGatewayPolicy, sshHostPolicy, sshRecordingPolicy, sshSessionPolicy, sshJoinTokenPolicy, tagPolicy, templatePolicy, trustBundlePolicy } from './policies'
-import type { AcmeEabKeyRow } from './acme'
+import type { AcmeEabKeyRow, AcmeOrderListRow } from './acme'
 import type { EstCredentialRow } from './est'
 import type { TagListRow, TagSummary } from './tags'
 import type { TemplateWithCa } from './templates'
@@ -422,6 +422,22 @@ export function presentAcmeEabKey(actor: Actor, key: AcmeEabKeyRow) {
     last_used_at: iso(key.last_used_at),
     revoked_at: iso(key.revoked_at),
     permissions: { revoke: templatePolicy.can(actor, 'update', undefined) && !key.revoked_at },
+  }
+}
+
+/** The part of an RFC 7807 problem document people can act on: its ACME type without the URN, and the text. */
+const presentAcmeError = (error: Record<string, unknown> | null) => (error ? { type: String(error.type ?? '').replace('urn:ietf:params:acme:error:', ''), detail: String(error.detail ?? '') } : null)
+
+/** An ACME order with the reasons its checks failed. Tokens and the account key are never part of it. */
+export function presentAcmeOrder(order: AcmeOrderListRow) {
+  return {
+    id: order.id,
+    status: order.status,
+    identifiers: order.identifiers,
+    error: presentAcmeError(order.error),
+    failures: order.failures.map((failure) => ({ identifier: failure.identifier, challenge_type: failure.challenge_type, error: presentAcmeError(failure.error) })),
+    created_at: order.created_at.toISOString(),
+    updated_at: order.updated_at.toISOString(),
   }
 }
 

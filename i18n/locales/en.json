@@ -1335,6 +1335,8 @@
         "kid": "Key ID",
         "hmac": "HMAC key",
         "example": "certbot",
+        "failures": "Recent failed orders",
+        "failurePort": "certifly must reach this host on port {port}.",
         "revoked": "EAB key {name} revoked",
         "revokeTitle": "Revoke EAB key {name}?",
         "revokeText": "New accounts can no longer use it, and accounts bound to it can no longer order certificates. Issued certificates stay valid."
