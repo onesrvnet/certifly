@@ -29,8 +29,8 @@ quietly expires. mTLS makes it worse, because now every client needs a certifica
 hierarchy with a root created in certifly, or keep the root you already have offline and let
 certifly run the intermediates below it. Either way, it hands out webserver, mTLS server and mTLS
 client certificates. You can issue them from the UI or the API, and certbot, Caddy, Traefik or
-cert-manager will be able to request them on their own once ACME is in. It keeps track of what it
-issued and tells you before anything expires.
+cert-manager can request them on their own over ACME. It keeps track of what it issued and tells
+you before anything expires.
 
 It is deliberately small. There is one instance and one team, with no organisations, projects or
 billing. You can read the whole thing in an afternoon.
@@ -82,6 +82,8 @@ care about.
 
 The depth is up to you: a root with one issuing CA works just as well.
 
+- **Set up in the browser.** One command installs it. A short wizard and a checklist then lead from
+  your account to email, single sign-on and a first CA with ready-made templates.
 - **Your CA hierarchy, your way.** Create a root in certifly, or bring your own: certifly makes the
   key and CSR, you sign it wherever your root lives and upload the result. Below that, CAs sign
   each other inside certifly. Name constraints can limit a CA to your domains, so even a
