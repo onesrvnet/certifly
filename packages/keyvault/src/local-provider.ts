@@ -82,8 +82,7 @@ export class LocalKeyProvider implements KeyProvider {
     const hash = hashFor(algorithm)
     const family = keyFamily(pkcs8)
     const privateKey = await crypto.subtle.importKey('pkcs8', copy(pkcs8), webCryptoImportParams(family, hash), false, ['sign'])
-    const verifyParams = family.kind === 'ec' ? { name: 'ECDSA', namedCurve: family.curve } : family.kind === 'ed25519' ? { name: 'Ed25519' } : { name: 'RSASSA-PKCS1-v1_5', hash }
-    const publicKey = await crypto.subtle.importKey('spki', copy(spki), verifyParams, false, ['verify'])
+    const publicKey = await crypto.subtle.importKey('spki', copy(spki), webCryptoImportParams(family, hash), false, ['verify'])
     const probe = crypto.getRandomValues(new Uint8Array(32))
     const signature = await crypto.subtle.sign(signParams(algorithm), privateKey, probe)
     if (!(await crypto.subtle.verify(signParams(algorithm), publicKey, signature, probe))) {

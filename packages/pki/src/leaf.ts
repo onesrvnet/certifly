@@ -23,6 +23,8 @@ import * as x509 from './x509'
 const LEAF_KEY_USAGES: readonly KeyUsageName[] = ['digital_signature', 'non_repudiation', 'key_encipherment', 'data_encipherment', 'key_agreement']
 // RFC 5480 §3: an EC key cannot encrypt, so these make no sense for it.
 const RSA_ONLY_USAGES: readonly KeyUsageName[] = ['key_encipherment', 'data_encipherment']
+// RFC 9881 §5: an ML-DSA key only signs.
+const NOT_ML_DSA_USAGES: readonly KeyUsageName[] = [...RSA_ONLY_USAGES, 'key_agreement']
 
 export interface LeafCertificateParams {
   issuer_certificate: CertificateInput
@@ -76,6 +78,7 @@ export async function buildLeafCertificate(params: LeafCertificateParams): Promi
   for (const usage of usages) {
     if (!LEAF_KEY_USAGES.includes(usage)) throw new PkiError('invalid_input', `Key usage ${usage} is not allowed for a leaf certificate`)
     if (key.type === 'ec' && RSA_ONLY_USAGES.includes(usage)) throw new PkiError('invalid_input', `Key usage ${usage} does not apply to EC keys`)
+    if (key.type === 'ml-dsa' && NOT_ML_DSA_USAGES.includes(usage)) throw new PkiError('invalid_input', `Key usage ${usage} does not apply to ML-DSA keys`)
   }
   const ekus = [...new Set(params.extended_key_usages)]
   if (ekus.length === 0 || ekus.some((e) => !(e in EXTENDED_KEY_USAGE_OIDS))) {

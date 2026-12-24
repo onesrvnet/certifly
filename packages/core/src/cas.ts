@@ -248,7 +248,7 @@ export async function createCertificateAuthority(ctx: Context, actor: Actor, inp
   const subject_dn = checkSubject(input.subject)
   const name_constraints = checkNameConstraints(input.name_constraints)
   const algorithm = input.key_algorithm ?? DEFAULT_KEY_ALGORITHM
-  // Ed25519 keys are for SSH authorities; X.509 certificates are signed with ECDSA or RSA.
+  // Ed25519 keys are for SSH authorities; X.509 certificates are signed with ECDSA, RSA or ML-DSA.
   if (algorithm === 'ed25519') throw new ValidationError('Ed25519 keys are not supported for X.509 certificate authorities', 'unsupported_key')
   const crl = checkCrlHours(input.crl_validity_hours, input.crl_overlap_hours)
   const [taken] = await ctx.db.select({ id: schema.certificateAuthorities.id }).from(schema.certificateAuthorities).where(eq(schema.certificateAuthorities.slug, input.slug))

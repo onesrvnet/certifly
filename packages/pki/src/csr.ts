@@ -1,7 +1,7 @@
 import { checkPathLength, KEY_USAGE_FLAGS, sansOf } from './certificate'
 import { bytes, pemEncode, toDer } from './encoding'
 import { PkiError } from './errors'
-import { describePublicKey, type PublicKeyDescription } from './keys'
+import { describePublicKey, verifyKeyParams, type PublicKeyDescription } from './keys'
 import { isEmptyNameConstraints, nameConstraintsExtension, normalizeNameConstraints, type NameConstraintsInput } from './name-constraints'
 import { dnToName, type DnAttribute, type San } from './names'
 import { x509Signing, type Signer } from './signer'
@@ -21,7 +21,7 @@ export interface ParsedCsr {
   /** Requested SANs of other types (or malformed ones), as `type:value`, for display. */
   unsupported_sans: string[]
   public_key: PublicKeyDescription
-  /** e.g. `ECDSA/SHA-256`. */
+  /** e.g. `ECDSA/SHA-256`, or `ML-DSA-65`, which has no separate hash. */
   signature_algorithm: string
   /** Every extension the CSR asks for. Informational: KU/EKU always come from the template. */
   requested_extensions: { oid: string; critical: boolean }[]
@@ -43,7 +43,8 @@ export async function parseCsr(input: string | Uint8Array): Promise<ParsedCsr> {
 
   const algorithm = csr.signatureAlgorithm
   const hash = typeof algorithm?.hash === 'object' ? algorithm.hash.name : (algorithm?.hash as string | undefined)
-  if (!hash || !ACCEPTED_HASHES.has(hash.toUpperCase())) {
+  const hashless = public_key.type === 'ml-dsa'
+  if (hashless ? algorithm?.name !== 'ML-DSA-65' : !hash || !ACCEPTED_HASHES.has(hash.toUpperCase())) {
     throw new PkiError('invalid_csr', 'The CSR must be signed with SHA-256, SHA-384 or SHA-512')
   }
 
@@ -67,7 +68,7 @@ export async function parseCsr(input: string | Uint8Array): Promise<ParsedCsr> {
     sans,
     unsupported_sans: unsupported,
     public_key,
-    signature_algorithm: `${algorithm.name}/${hash.toUpperCase()}`,
+    signature_algorithm: hashless ? algorithm.name : `${algorithm.name}/${hash!.toUpperCase()}`,
     requested_extensions: csr.extensions.map((e) => ({ oid: e.type, critical: e.critical })),
   }
 }
@@ -88,11 +89,6 @@ export interface BuiltCsr {
   pem: string
 }
 
-function importParams(spki: x509.PublicKey): EcKeyImportParams | RsaHashedImportParams {
-  const alg = spki.algorithm as Algorithm & { namedCurve?: string }
-  return alg.name === 'ECDSA' ? { name: 'ECDSA', namedCurve: alg.namedCurve! } : { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }
-}
-
 /**
  * A CSR for a CA whose certificate is signed outside certifly (e.g. by an offline root). It
  * requests the extensions the root operator should keep: BasicConstraints(CA, pathLen),
@@ -104,7 +100,7 @@ export async function buildCaCsr(params: CaCsrParams): Promise<BuiltCsr> {
   const spki = bytes(params.public_key_spki)
   await describePublicKey(spki)
   const publicKey = new x509.PublicKey(spki)
-  const publicCryptoKey = await crypto.subtle.importKey('spki', spki, importParams(publicKey), true, ['verify'])
+  const publicCryptoKey = await crypto.subtle.importKey('spki', spki, verifyKeyParams(publicKey), true, ['verify'])
   const { crypto: signingCrypto, signingKey, signingAlgorithm } = x509Signing(params.signer)
 
   const csr = await x509.Pkcs10CertificateRequestGenerator.create(

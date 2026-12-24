@@ -49,6 +49,7 @@ const SEQUENCE = 0x30
 const OCTET_STRING = 0x04
 const BIT_STRING = 0x03
 const INTEGER = 0x02
+const CONTEXT_0 = 0x80
 
 // DER of the AlgorithmIdentifier values we accept (RFC 5480 §2.1.1, RFC 8017 §A.1).
 const RSA_ALG_ID = new Uint8Array([0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00])
@@ -56,13 +57,15 @@ const RSA_ALG_ID_NO_NULL = new Uint8Array([0x30, 0x0b, 0x06, 0x09, 0x2a, 0x86, 0
 const P256_ALG_ID = new Uint8Array([0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07])
 // RFC 8410 §3: id-Ed25519 has no parameters.
 const ED25519_ALG_ID = new Uint8Array([0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70])
+// RFC 9881 §2: id-ml-dsa-65 has no parameters.
+const ML_DSA_65_ALG_ID = new Uint8Array([0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x12])
 const P384_ALG_ID = new Uint8Array([0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22])
 
-export type KeyFamily = { kind: 'ec'; curve: 'P-256' | 'P-384' } | { kind: 'rsa' } | { kind: 'ed25519' }
+export type KeyFamily = { kind: 'ec'; curve: 'P-256' | 'P-384' } | { kind: 'rsa' } | { kind: 'ed25519' } | { kind: 'ml-dsa-65' }
 
 interface Parsed {
   family: KeyFamily
-  /** The inner key structure (ECPrivateKey or RSAPrivateKey). */
+  /** The inner key structure (ECPrivateKey, RSAPrivateKey or a seed). */
   inner: Tlv
 }
 
@@ -77,11 +80,14 @@ function parse(der: Uint8Array): Parsed {
   else if (bytesEqual(algBytes, P256_ALG_ID)) family = { kind: 'ec', curve: 'P-256' }
   else if (bytesEqual(algBytes, P384_ALG_ID)) family = { kind: 'ec', curve: 'P-384' }
   else if (bytesEqual(algBytes, ED25519_ALG_ID)) family = { kind: 'ed25519' }
+  else if (bytesEqual(algBytes, ML_DSA_65_ALG_ID)) family = { kind: 'ml-dsa-65' }
   else bad()
   const inner = readTlv(der, key.start, key.end)
   if (inner.end !== key.end) bad()
-  // Ed25519 wraps its 32-byte seed in an OCTET STRING (RFC 8410 §7); the others hold a SEQUENCE.
-  if (family.kind === 'ed25519' ? inner.tag !== OCTET_STRING || inner.end - inner.start !== 32 : inner.tag !== SEQUENCE) bad()
+  // Ed25519 wraps its 32-byte seed in an OCTET STRING (RFC 8410 §7) and ML-DSA in a [0], of whose
+  // three forms only the seed is accepted (RFC 9881 §6); the others hold a SEQUENCE.
+  const seedTag = family.kind === 'ed25519' ? OCTET_STRING : family.kind === 'ml-dsa-65' ? CONTEXT_0 : null
+  if (seedTag === null ? inner.tag !== SEQUENCE : inner.tag !== seedTag || inner.end - inner.start !== 32) bad()
   return { family, inner }
 }
 
@@ -91,6 +97,7 @@ export function keyFamily(pkcs8: Uint8Array): KeyFamily {
 
 export function webCryptoImportParams(family: KeyFamily, hash: HashAlgorithm): EcKeyImportParams | RsaHashedImportParams | Algorithm {
   if (family.kind === 'ed25519') return { name: 'Ed25519' }
+  if (family.kind === 'ml-dsa-65') return { name: 'ML-DSA-65' }
   return family.kind === 'ec' ? { name: 'ECDSA', namedCurve: family.curve } : { name: 'RSASSA-PKCS1-v1_5', hash }
 }
 
@@ -111,6 +118,13 @@ export async function publicKeyFromPkcs8(pkcs8: Uint8Array): Promise<{ spki: Uin
     const raw = Uint8Array.from(atob(jwk.x!.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0))
     const pub = await crypto.subtle.importKey('raw', raw, { name: 'Ed25519' }, true, ['verify'])
     return { spki: new Uint8Array(await crypto.subtle.exportKey('spki', pub)), algorithm: 'ed25519' }
+  }
+  if (family.kind === 'ml-dsa-65') {
+    // The same for ML-DSA, whose JWK carries the public key as `pub` (RFC 9964).
+    const key = await crypto.subtle.importKey('pkcs8', copy(pkcs8), { name: 'ML-DSA-65' }, true, ['sign'])
+    const { pub } = (await crypto.subtle.exportKey('jwk', key)) as JsonWebKey & { pub: string }
+    const publicKey = await crypto.subtle.importKey('jwk', { kty: 'AKP', alg: 'ML-DSA-65', pub } as JsonWebKey, { name: 'ML-DSA-65' }, true, ['verify'])
+    return { spki: new Uint8Array(await crypto.subtle.exportKey('spki', publicKey)), algorithm: 'ml-dsa-65' }
   }
   const fields = children(pkcs8, inner)
   let publicKey: CryptoKey
@@ -140,6 +154,7 @@ export async function publicKeyFromPkcs8(pkcs8: Uint8Array): Promise<{ spki: Uin
 /** Our algorithm name for an imported WebCrypto key of this family. */
 export function algorithmOf(family: KeyFamily, keyAlgorithm: globalThis.KeyAlgorithm): KeyAlgorithm {
   if (family.kind === 'ed25519') return 'ed25519'
+  if (family.kind === 'ml-dsa-65') return 'ml-dsa-65'
   if (family.kind === 'ec') return family.curve === 'P-256' ? 'ecdsa-p256' : 'ecdsa-p384'
   const bits = (keyAlgorithm as RsaHashedKeyAlgorithm).modulusLength
   if (bits === 2048) return 'rsa-2048'

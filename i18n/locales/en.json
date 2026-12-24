@@ -818,7 +818,7 @@
     "san_types_required": "Allow at least one SAN type.",
     "invalid_subject_defaults": "Check the subject defaults. The country must be two capital letters; the common name has no default.",
     "common_name_not_allowed": "The common name does not fit the template: it must be a field requests may set, and a host name must match a domain pattern.",
-    "invalid_key_usages": "Choose at least one key usage that EC keys can have, such as digital signature.",
+    "invalid_key_usages": "Choose at least one key usage that every allowed key type can have, such as digital signature.",
     "invalid_extended_key_usages": "The extended key usage does not fit what the template issues.",
     "unknown_preset": "This preset does not exist.",
     "template_archived": "The template is archived.",
@@ -951,7 +951,8 @@
       "ecdsa-p384": "ECDSA P-384",
       "rsa-2048": "RSA 2048",
       "rsa-3072": "RSA 3072",
-      "rsa-4096": "RSA 4096"
+      "rsa-4096": "RSA 4096",
+      "ml-dsa-65": "ML-DSA-65"
     },
     "new": {
       "title": "New certificate authority",

@@ -26,6 +26,10 @@ async function verify(spki: Uint8Array, algorithm: (typeof KEY_ALGORITHMS)[numbe
     const edKey = await crypto.subtle.importKey('spki', new Uint8Array(spki), { name: 'Ed25519' }, false, ['verify'])
     return crypto.subtle.verify({ name: 'Ed25519' }, edKey, new Uint8Array(signature), new Uint8Array(data))
   }
+  if (algorithm === 'ml-dsa-65') {
+    const key = await crypto.subtle.importKey('spki', new Uint8Array(spki), { name: 'ML-DSA-65' }, false, ['verify'])
+    return crypto.subtle.verify({ name: 'ML-DSA-65' }, key, new Uint8Array(signature), new Uint8Array(data))
+  }
   const hash = hashFor(algorithm)
   const ec = algorithm.startsWith('ecdsa')
   const key = await crypto.subtle.importKey(
@@ -162,6 +166,18 @@ describe('signing', () => {
     const imported = await kv.importPkcs8(new Uint8Array(await crypto.subtle.exportKey('pkcs8', pair.privateKey)), BINDING)
     expect(imported.algorithm).toBe('ed25519')
     expect(imported.public_key_spki).toEqual(new Uint8Array(await crypto.subtle.exportKey('spki', pair.publicKey)))
+  })
+
+  it('imports an ML-DSA key from its seed, and refuses one without it', async () => {
+    const kv = await provider()
+    const pair = (await crypto.subtle.generateKey({ name: 'ML-DSA-65' }, true, ['sign', 'verify'])) as CryptoKeyPair
+    const pkcs8 = new Uint8Array(await crypto.subtle.exportKey('pkcs8', pair.privateKey))
+    const imported = await kv.importPkcs8(pkcs8, BINDING)
+    expect(imported.algorithm).toBe('ml-dsa-65')
+    expect(imported.public_key_spki).toEqual(new Uint8Array(await crypto.subtle.exportKey('spki', pair.publicKey)))
+    const other = new Uint8Array(pkcs8)
+    other[20] = 0x04
+    await expectCode(kv.importPkcs8(other, BINDING), 'unsupported_algorithm')
   })
 
   it('refuses a hash that does not belong to the key', async () => {

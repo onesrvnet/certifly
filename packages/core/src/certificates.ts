@@ -32,7 +32,7 @@ import { type CursorInput, keyset, paged, type SortKey } from './cursor'
 import { ConflictError, isUniqueViolation, NotFoundError, ValidationError } from './errors'
 import { type Actor, authorize, caPolicy, certificatePolicy } from './policies'
 import { certificateTagsOf, checkTagIds, copyTagsToCertificate, replaceTags, type TagSummary } from './tags'
-import { LEAF_KEY_ALGORITHMS, MIN_TTL_SECONDS, RSA_ONLY_KEY_USAGES, SUBJECT_FIELDS, type TemplateRow } from './templates'
+import { LEAF_KEY_ALGORITHMS, MIN_TTL_SECONDS, SUBJECT_FIELDS, type TemplateRow, usagesForKey } from './templates'
 
 export type CertificateRow = typeof schema.certificates.$inferSelect
 export type StoredCertificateStatus = CertificateRow['status']
@@ -321,8 +321,7 @@ async function issue(
 
   const { ca, cert: caCert, key: caKey } = await issuingMaterial(ctx.db, template.ca_id)
   const key_algorithm = key.kind === 'csr' ? key.csr.public_key.key_algorithm : key.keygen.algorithm
-  const isRsa = key_algorithm.startsWith('rsa')
-  const key_usages = template.key_usages.filter((u) => isRsa || !RSA_ONLY_KEY_USAGES.includes(u))
+  const key_usages = usagesForKey(template.key_usages, key_algorithm)
 
   // Only now, with the request known to be acceptable: an RSA key can take a moment.
   let keyPair: CryptoKeyPair | null = key.kind === 'keygen' ? await pki(() => generateLeafKeyPair(key.keygen.algorithm)) : null
