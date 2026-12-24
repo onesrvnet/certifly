@@ -26,6 +26,7 @@ var (
 	ErrRegistrationDenied  = errors.New("the YubiKey registration was denied in the browser")
 	ErrRegistrationExpired = errors.New("the YubiKey registration expired; start again")
 	ErrNoYubiKey           = errors.New("no YubiKey found; plug it in and try again")
+	ErrNotTouched          = errors.New("the YubiKey was not touched in time or refused; try again")
 	ErrWrongPIN            = errors.New("the PIN was wrong too many times; try again")
 )
 
@@ -48,8 +49,7 @@ type Registration struct {
 }
 
 // StartRegistration asks the server for a challenge and returns the ssh-keygen command that makes
-// the new key with it. Run the command with the terminal attached: the person touches the
-// YubiKey and may be asked for its PIN.
+// the new key with it. While it runs, the person touches the YubiKey and may be asked for its PIN.
 func StartRegistration(ctx context.Context, client *api.Client) (*Registration, *exec.Cmd, error) {
 	if !fidoCapable() {
 		return nil, nil, sshbin.ErrNoFIDO
@@ -77,10 +77,21 @@ func StartRegistration(ctx context.Context, client *api.Client) (*Registration, 
 	if err := config.WriteFileAtomic(r.Path+".challenge", challenge, 0o600); err != nil {
 		return nil, nil, err
 	}
+	return r, r.Keygen(), nil
+}
+
+// Keygen is a new ssh-keygen run that makes the key, for the first or another try.
+func (r *Registration) Keygen() *exec.Cmd {
+	r.said.Reset()
 	cmd := sshbin.Command("ssh-keygen", "-t", "ed25519-sk", "-O", "application=ssh:certifly", "-O", "challenge="+r.Path+".challenge",
 		"-O", "write-attestation="+r.Path+".attestation", "-N", "", "-C", "certifly:sk", "-f", r.Path)
-	cmd.Stderr = io.MultiWriter(os.Stderr, r.said)
-	return r, cmd, nil
+	cmd.Stderr = r.said
+	return cmd
+}
+
+// InTerminal lets the ssh-keygen command talk to the person directly.
+func (r *Registration) InTerminal(cmd *exec.Cmd) {
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, io.MultiWriter(os.Stderr, r.said)
 }
 
 // KeygenError says why the ssh-keygen command failed, from what it wrote before it ended.
@@ -92,6 +103,9 @@ func (r *Registration) KeygenError(err error) error {
 		return ErrNoYubiKey
 	case strings.Contains(last, "Too many incorrect PINs"):
 		return ErrWrongPIN
+	case strings.Contains(last, "invalid format"):
+		// What ssh-keygen says for every other refusal, running out of time included.
+		return ErrNotTouched
 	case last == "":
 		return fmt.Errorf("ssh-keygen: %w", err)
 	}

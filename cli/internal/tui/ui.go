@@ -23,6 +23,8 @@ type ui struct {
 	zones   zones
 	// hover is the place under the mouse pointer.
 	hover string
+	// height is the terminal's, for what only fits a large one.
+	height int
 }
 
 // --- animation ---

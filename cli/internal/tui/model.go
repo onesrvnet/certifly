@@ -281,6 +281,7 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		return nil
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+		m.ui.height = msg.Height
 		m.layout()
 		return nil
 	case frameMsg:

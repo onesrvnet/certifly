@@ -173,7 +173,7 @@ func Open(ctx context.Context, t Target) (*Conn, error) {
 	}
 	go func() {
 		<-ctx.Done()
-		_ = cmd.Process.Kill()
+		kill(cmd)
 	}()
 	go func() {
 		defer close(c.done)

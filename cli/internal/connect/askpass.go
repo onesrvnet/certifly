@@ -8,6 +8,8 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"github.com/onesrvnet/certifly/cli/internal/safetext"
@@ -67,6 +69,29 @@ func serveAskpass(ctx context.Context, path string, ask func(*Question)) ([]stri
 		}
 	}()
 	return []string{askpassEnv + "=" + path, "SSH_ASKPASS=" + self, "SSH_ASKPASS_REQUIRE=force"}, nil
+}
+
+// RunAsking runs an OpenSSH tool without a terminal, so a screen can stay while it works. Its
+// questions go to ask. The tool ends when ctx does.
+func RunAsking(ctx context.Context, cmd *exec.Cmd, ask func(*Question)) error {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	dir, err := socketDir()
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	env, err := serveAskpass(ctx, filepath.Join(dir, "a"), ask)
+	if err != nil {
+		return err
+	}
+	cmd.Env = append(os.Environ(), env...)
+	detach(cmd)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	defer context.AfterFunc(ctx, func() { kill(cmd) })()
+	return cmd.Wait()
 }
 
 func serveQuestion(ctx context.Context, conn net.Conn, ask func(*Question)) {

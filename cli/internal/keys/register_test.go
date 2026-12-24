@@ -175,10 +175,11 @@ func TestRegistrationRefusesAPlainKey(t *testing.T) {
 func TestKeygenErrorSaysWhatWentWrong(t *testing.T) {
 	_, client := registrationSetup(t)
 	for said, want := range map[string]string{
-		"Key enrollment failed: device not found":                              ErrNoYubiKey.Error(),
-		"PIN incorrect\nToo many incorrect PINs":                               ErrWrongPIN.Error(),
-		"You may need to touch it.\nKey enrollment failed: invalid format\r\n": "ssh-keygen: Key enrollment failed: invalid format",
-		"": "ssh-keygen: exit status 255",
+		"Key enrollment failed: device not found":                             ErrNoYubiKey.Error(),
+		"PIN incorrect\nToo many incorrect PINs":                              ErrWrongPIN.Error(),
+		"You may need to touch it.\nKey enrollment failed: agent refused\r\n": "ssh-keygen: Key enrollment failed: agent refused",
+		"Key enrollment failed: invalid format":                               ErrNotTouched.Error(),
+		"":                                                                    "ssh-keygen: exit status 255",
 	} {
 		reg, cmd, err := StartRegistration(context.Background(), client)
 		if err != nil {

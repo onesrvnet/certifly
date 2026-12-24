@@ -465,7 +465,7 @@ func yubikeyCmd() *cobra.Command {
 				return err
 			}
 			fmt.Println("Touch your YubiKey when it blinks (ssh-keygen may ask for its PIN).")
-			keygen.Stdin, keygen.Stdout = os.Stdin, os.Stdout
+			reg.InTerminal(keygen)
 			if err := keygen.Run(); err != nil {
 				reg.Discard()
 				return reg.KeygenError(err)

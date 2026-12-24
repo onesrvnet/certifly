@@ -334,7 +334,7 @@ func (m *connectModel) steps(w int) []string {
 	list := []step{{text: "Reach " + gateway}, {text: "Sign in with " + key}, {text: "Approve in your browser"}, {text: "Open the shell as " + m.to.login}}
 	switch {
 	case m.ask != nil && m.ask.Touch:
-		list[1].more = []string{t.Warn.Render("Touch your YubiKey now")}
+		list[1].more = []string{u.smallYubiKey(true) + "   " + t.Warn.Render("Touch your YubiKey now")}
 	case m.ask != nil && m.ask.Confirm:
 		list[1].more = []string{t.Strong.Render(truncate(m.ask.Text, w-4)), u.button("key:y", "Yes", true) + " " + u.button("key:n", "No", false)}
 	case m.ask != nil:

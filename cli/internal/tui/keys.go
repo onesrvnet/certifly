@@ -4,14 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os/exec"
 	"strings"
 	"time"
 
+	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/onesrvnet/certifly/cli/internal/api"
 	"github.com/onesrvnet/certifly/cli/internal/app"
+	"github.com/onesrvnet/certifly/cli/internal/connect"
 	"github.com/onesrvnet/certifly/cli/internal/keys"
 	"github.com/onesrvnet/certifly/cli/internal/session"
 	"github.com/onesrvnet/certifly/cli/internal/sshbin"
@@ -33,18 +34,53 @@ type registering struct {
 	reg    *keys.Registration
 	step   regStep
 	opened bool
+	ctx    context.Context
 	cancel context.CancelFunc
 	err    error
+
+	// try counts the runs of ssh-keygen, and running is closed when the latest one is over.
+	try     int
+	running chan struct{}
+	yubi    yubiState
+	// asks brings ssh-keygen's questions for the PIN; ask is the open one.
+	asks  chan *connect.Question
+	ask   *connect.Question
+	asked int
+	input textinput.Model
 }
+
+// yubiState is what is known about the YubiKey while the key is made.
+type yubiState int
+
+const (
+	yubiUnknown yubiState = iota
+	yubiMissing
+	yubiFound
+)
+
+const (
+	// ssh-keygen gives up at once without a YubiKey; if it is still busy after this, there is one.
+	yubiSettles = time.Second
+	yubiRetry   = 2 * time.Second
+)
 
 // The steps of registering a YubiKey. Each names its registration, so a cancelled one is ignored.
 type (
 	regStartedMsg struct {
-		r      *registering
-		reg    *keys.Registration
-		keygen *exec.Cmd
-		err    error
+		r   *registering
+		reg *keys.Registration
+		err error
 	}
+	// regBusyMsg says that a run of ssh-keygen should have found the YubiKey by now.
+	regBusyMsg struct {
+		r   *registering
+		try int
+	}
+	regAskMsg struct {
+		r   *registering
+		ask *connect.Question
+	}
+	regRetryMsg   struct{ r *registering }
 	regKeyMadeMsg struct {
 		r   *registering
 		err error
@@ -66,14 +102,78 @@ type (
 
 // startRegistration asks the server for a challenge; the key is made once it arrives.
 func startRegistration(u *ui, a *app.App) (*registering, tea.Cmd) {
-	r := &registering{ui: u, app: a}
+	r := &registering{ui: u, app: a, asks: make(chan *connect.Question), input: textinput.New()}
+	r.input.Prompt = "❯ "
+	r.input.EchoMode = textinput.EchoPassword
 	client := a.Client()
 	return r, func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		reg, keygen, err := keys.StartRegistration(ctx, client)
-		return regStartedMsg{r, reg, keygen, err}
+		reg, _, err := keys.StartRegistration(ctx, client)
+		return regStartedMsg{r, reg, err}
 	}
+}
+
+// make runs ssh-keygen, which wants the touch and maybe the PIN of the YubiKey.
+func (r *registering) make() tea.Cmd {
+	r.try++
+	r.asked = 0
+	keygen := r.reg.Keygen()
+	if !connect.Supported() {
+		r.yubi = yubiFound
+		r.reg.InTerminal(keygen)
+		return tea.ExecProcess(keygen, func(err error) tea.Msg { return regKeyMadeMsg{r, err} })
+	}
+	over, try := make(chan struct{}), r.try
+	r.running = over
+	run := func() tea.Msg {
+		defer close(over)
+		return regKeyMadeMsg{r, connect.RunAsking(r.ctx, keygen, func(q *connect.Question) {
+			select {
+			case r.asks <- q:
+			case <-r.ctx.Done():
+			}
+		})}
+	}
+	return tea.Batch(run, tea.Tick(yubiSettles, func(time.Time) tea.Msg { return regBusyMsg{r, try} }))
+}
+
+// listen waits for the next question from ssh-keygen.
+func (r *registering) listen() tea.Cmd {
+	return func() tea.Msg {
+		select {
+		case q := <-r.asks:
+			return regAskMsg{r, q}
+		case <-r.ctx.Done():
+			return nil
+		}
+	}
+}
+
+// made goes on after a run of ssh-keygen: with the key, with another try, or not at all.
+func (r *registering) made(err error) tea.Cmd {
+	r.ask = nil
+	if err == nil {
+		r.step = regUploading
+		reg, client := r.reg, r.app.Client()
+		return func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if err := reg.Submit(ctx, client, ""); err != nil {
+				return regSubmittedMsg{r: r, err: err}
+			}
+			return regSubmittedMsg{r: r, opened: session.OpenBrowser(reg.BrowserURL)}
+		}
+	}
+	if r.ctx.Err() != nil {
+		return r.fail(keys.ErrRegistrationExpired)
+	}
+	err = r.reg.KeygenError(err)
+	if errors.Is(err, keys.ErrNoYubiKey) && connect.Supported() {
+		r.yubi = yubiMissing
+		return tea.Tick(yubiRetry, func(time.Time) tea.Msg { return regRetryMsg{r} })
+	}
+	return r.fail(err)
 }
 
 // stop cancels the waiting and removes the unfinished key.
@@ -81,12 +181,22 @@ func (r *registering) stop() {
 	if r.cancel != nil {
 		r.cancel()
 	}
+	if r.running != nil {
+		// It was told to end; afterwards it cannot write the key any more.
+		select {
+		case <-r.running:
+		case <-time.After(time.Second):
+		}
+	}
 	if r.reg != nil {
 		r.reg.Discard()
 	}
 }
 
 func (r *registering) fail(err error) tea.Cmd {
+	if r.cancel != nil {
+		r.cancel()
+	}
 	if r.reg != nil {
 		r.reg.Discard()
 	}
@@ -102,35 +212,30 @@ func (r *registering) update(msg tea.Msg) tea.Cmd {
 			return r.fail(msg.err)
 		}
 		r.reg, r.step = msg.reg, regTouching
-		// ssh-keygen asks for the PIN and the touch in the terminal.
-		return tea.ExecProcess(msg.keygen, func(err error) tea.Msg {
-			if err != nil {
-				err = msg.reg.KeygenError(err)
-			}
-			return regKeyMadeMsg{r, err}
-		})
+		r.ctx, r.cancel = context.WithDeadline(context.Background(), r.reg.ExpiresAt)
+		return tea.Batch(r.make(), r.listen())
+	case regBusyMsg:
+		if msg.try == r.try && r.step == regTouching {
+			r.yubi = yubiFound
+		}
+	case regRetryMsg:
+		if r.ctx.Err() != nil {
+			return r.fail(keys.ErrRegistrationExpired)
+		}
+		return r.make()
+	case regAskMsg:
+		r.ask, r.yubi = msg.ask, yubiFound
+		r.asked++
+		r.input.SetValue("")
+		return tea.Batch(r.listen(), r.input.Focus())
 	case regKeyMadeMsg:
-		if msg.err != nil {
-			return r.fail(msg.err)
-		}
-		r.step = regUploading
-		reg, client := r.reg, r.app.Client()
-		return func() tea.Msg {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			if err := reg.Submit(ctx, client, ""); err != nil {
-				return regSubmittedMsg{r: r, err: err}
-			}
-			return regSubmittedMsg{r: r, opened: session.OpenBrowser(reg.BrowserURL)}
-		}
+		return r.made(msg.err)
 	case regSubmittedMsg:
 		if msg.err != nil {
 			return r.fail(msg.err)
 		}
 		r.step, r.opened = regWaiting, msg.opened
-		ctx, cancel := context.WithDeadline(context.Background(), r.reg.ExpiresAt)
-		r.cancel = cancel
-		reg, client := r.reg, r.app.Client()
+		ctx, reg, client := r.ctx, r.reg, r.app.Client()
 		return func() tea.Msg {
 			key, path, err := reg.Wait(ctx, client)
 			return regDoneMsg{r, key, path, err}
@@ -147,6 +252,17 @@ func (r *registering) update(msg tea.Msg) tea.Cmd {
 		}
 		return func() tea.Msg { return keyAddedMsg{msg.key.Name} }
 	case tea.KeyPressMsg:
+		if r.ask != nil {
+			if msg.String() == "enter" {
+				r.ask.Answer(r.input.Value(), true)
+				r.input.SetValue("")
+				r.ask = nil
+				return nil
+			}
+			var cmd tea.Cmd
+			r.input, cmd = r.input.Update(msg)
+			return cmd
+		}
 		if r.step == regWaiting && r.err == nil {
 			switch msg.String() {
 			case "c":
@@ -154,6 +270,12 @@ func (r *registering) update(msg tea.Msg) tea.Cmd {
 			case "o":
 				session.OpenBrowser(r.reg.BrowserURL)
 			}
+		}
+	default:
+		if r.ask != nil {
+			var cmd tea.Cmd
+			r.input, cmd = r.input.Update(msg)
+			return cmd
 		}
 	}
 	return nil
@@ -163,6 +285,12 @@ func (r *registering) update(msg tea.Msg) tea.Cmd {
 func regOf(msg tea.Msg) (*registering, bool) {
 	switch msg := msg.(type) {
 	case regStartedMsg:
+		return msg.r, true
+	case regBusyMsg:
+		return msg.r, true
+	case regRetryMsg:
+		return msg.r, true
+	case regAskMsg:
 		return msg.r, true
 	case regKeyMadeMsg:
 		return msg.r, true
@@ -178,6 +306,8 @@ func (r *registering) help() [][2]string {
 	switch {
 	case r.err != nil:
 		return [][2]string{{"↵", "try again"}, {"esc", "back"}}
+	case r.ask != nil:
+		return [][2]string{{"↵", "continue"}, {"esc", "cancel"}}
 	case r.step == regWaiting:
 		return [][2]string{{"o", "open again"}, {"c", "copy link"}, {"esc", "cancel"}}
 	}
@@ -202,8 +332,26 @@ func (r *registering) View(width int) string {
 		lines = append(lines, strings.Split(t.Bad.Width(width).Render("✗ "+r.err.Error()), "\n")...)
 	case r.step == regStarting:
 		lines = append(lines, u.spinner()+t.Dim.Render(" Asking "+serverHost(r.app.Config.Server)))
+	case r.ask != nil:
+		if r.asked > 1 {
+			lines = append(lines, t.Warn.Render("That PIN was wrong."))
+		}
+		r.input.SetWidth(width - 4)
+		lines = append(lines, "Enter the PIN of your YubiKey", "", r.input.View())
+	case r.step == regTouching && r.yubi == yubiUnknown:
+		lines = append(lines, u.spinner()+t.Dim.Render(" Looking for your YubiKey"))
 	case r.step == regTouching:
-		lines = append(lines, u.spinner()+" Touch your YubiKey when it blinks")
+		found := r.yubi == yubiFound
+		text := u.spinner() + " Touch the gold disc on your YubiKey"
+		if !found {
+			text = t.Warn.Render("!") + " No YubiKey found. Plug it in, it continues by itself."
+		}
+		if u.height >= 24 && width >= yubiWidth {
+			lines = append(lines, u.yubiKey(found)...)
+		} else {
+			lines = append(lines, u.smallYubiKey(found))
+		}
+		lines = append(lines, "", text)
 	case r.step == regUploading:
 		lines = append(lines, u.spinner()+t.Dim.Render(" Uploading the key"))
 	default:
@@ -322,6 +470,9 @@ func (m *keysModel) update(msg tea.Msg) tea.Cmd {
 	}
 	key, ok := msg.(tea.KeyPressMsg)
 	if !ok {
+		if m.reg != nil {
+			return m.reg.update(msg)
+		}
 		return nil
 	}
 	if m.reg != nil {
