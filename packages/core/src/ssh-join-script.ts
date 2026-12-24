@@ -170,7 +170,8 @@ main() {
   if [ "$dir" = /etc/ssh ]; then
     if reload; then say 'sshd reloaded'; else say 'Reload sshd yourself now; until then it does not know the gateway.'; fi
   fi
-  say 'Done. Keep a way in that does not need the gateway, for when it is down.'
+  say 'Done. The SSH logins this host already had still work.'
+  say 'Leave at least one admin key on it: if the gateway or certifly is down, you need that key to log in.'
 }
 
 CERTIFLY_SSH_DIR=$(printenv CERTIFLY_SSH_DIR || echo /etc/ssh)

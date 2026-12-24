@@ -129,7 +129,10 @@ curl -fsSL https://certifly.example.com/api/pki/ssh/join.sh | sudo sh -s -- <joi
 
 The script stores the CA key, adds one `TrustedUserCAKeys` setting to sshd, has sshd check it and
 registers the host. If a step fails, it puts everything back. Nothing of certifly keeps running on
-the host. Keep a way in that does not need the gateway, for when it is down.
+the host.
+
+The SSH logins a host already had still work. Leave at least one admin key in its
+`authorized_keys`: if the gateway or certifly is down, you need that key to log in.
 
 ### Security keys
 
