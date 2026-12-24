@@ -52,6 +52,7 @@ const fileName = computed(() => certificateFileName(cert.value?.common_name ?? c
 const date = (value: string) => d(new Date(value), { dateStyle: 'medium', timeStyle: 'short' })
 const keyLabel = computed(() => {
   const key = cert.value?.details.public_key
+  if (key?.type === 'ml-dsa') return t('cas.algorithms.ml-dsa-65')
   return key ? (key.type === 'ec' ? `ECDSA ${key.key_algorithm.replace('ecdsa-p', 'P-')}` : `RSA ${key.bits}`) : (cert.value?.key_algorithm ?? '')
 })
 const verifyCommand = computed(() => [`openssl verify -CAfile ${fileName.value}-chain.pem ${fileName.value}.pem`, `openssl x509 -in ${fileName.value}.pem -noout -text`].join('\n'))

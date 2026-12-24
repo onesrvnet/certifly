@@ -23,10 +23,15 @@ import { checkTagIds, replaceTags, type TagSummary, templateTagsOf } from './tag
 export type TemplateRow = typeof schema.templates.$inferSelect
 export type TemplateStatus = TemplateRow['status']
 
-export const LEAF_KEY_ALGORITHMS = ['ecdsa-p256', 'ecdsa-p384', 'rsa-2048', 'rsa-3072', 'rsa-4096'] as const satisfies readonly KeyAlgorithm[]
+export const LEAF_KEY_ALGORITHMS = ['ecdsa-p256', 'ecdsa-p384', 'rsa-2048', 'rsa-3072', 'rsa-4096', 'ml-dsa-65'] as const satisfies readonly KeyAlgorithm[]
 export const LEAF_KEY_USAGES = ['digital_signature', 'non_repudiation', 'key_encipherment', 'data_encipherment', 'key_agreement'] as const satisfies readonly (KeyUsageName & LeafKeyUsage)[]
 /** RFC 5480 §3: EC keys cannot encrypt, so these usages are only set on certificates for RSA keys. */
-export const RSA_ONLY_KEY_USAGES: readonly LeafKeyUsage[] = ['key_encipherment', 'data_encipherment']
+const RSA_ONLY_KEY_USAGES: readonly LeafKeyUsage[] = ['key_encipherment', 'data_encipherment']
+/** The key usages of a template that a key of this algorithm can have. RFC 9881 §5: ML-DSA keys only sign. */
+export function usagesForKey(usages: readonly LeafKeyUsage[], algorithm: string): LeafKeyUsage[] {
+  if (algorithm.startsWith('rsa')) return [...usages]
+  return usages.filter((u) => !RSA_ONLY_KEY_USAGES.includes(u) && !(algorithm.startsWith('ml-dsa') && u === 'key_agreement'))
+}
 /** RFC 5280 §4.2.1.12 key purposes a template can set. */
 export const EXTENDED_KEY_USAGES = ['server_auth', 'client_auth', 'code_signing', 'email_protection', 'time_stamping', 'ocsp_signing'] as const satisfies readonly ExtendedKeyUsageName[]
 export const SAN_TYPES = ['dns', 'ip', 'email', 'uri'] as const satisfies readonly SanKind[]
@@ -61,7 +66,8 @@ export interface TemplateSettings {
 
 export type TemplatePresetId = 'webserver_tls' | 'webserver_acme' | 'mtls_server' | 'mtls_client' | 'server_client' | 'device_est'
 
-const ALL_ALGORITHMS: LeafKeyAlgorithm[] = [...LEAF_KEY_ALGORITHMS]
+/** What a new template accepts when nothing is said: every type that all clients can verify. */
+const ALL_ALGORITHMS: LeafKeyAlgorithm[] = LEAF_KEY_ALGORITHMS.filter((a) => a !== 'ml-dsa-65')
 const serverDefaults = {
   // IP SANs need CIDRs to match, so they start switched off; enabling them asks for ranges.
   allowed_san_types: ['dns'],
@@ -201,9 +207,8 @@ export function checkTemplateSettings(input: TemplateSettings): TemplateSettings
   checkTtl(input)
 
   const key_usages = subsetOf(input.key_usages, LEAF_KEY_USAGES, 'key_usages', 'invalid_key_usages')
-  const ecUsable = key_usages.filter((u) => !RSA_ONLY_KEY_USAGES.includes(u))
-  if (!key_usages.length || (key_algorithms.some((a) => a.startsWith('ecdsa')) && !ecUsable.length)) {
-    throw new ValidationError('Key usage needs at least one usage that EC keys can have, such as digitalSignature', 'invalid_key_usages')
+  if (key_algorithms.some((a) => !usagesForKey(key_usages, a).length)) {
+    throw new ValidationError('Key usage needs at least one usage that every allowed key type can have, such as digitalSignature', 'invalid_key_usages')
   }
   const extended_key_usages = subsetOf(input.extended_key_usages, EXTENDED_KEY_USAGES, 'extended_key_usages', 'invalid_extended_key_usages')
   if (!extended_key_usages.length) throw new ValidationError('Pick at least one extended key usage', 'invalid_extended_key_usages')

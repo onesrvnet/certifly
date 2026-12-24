@@ -1,7 +1,7 @@
 import type { InternalApi } from 'nitropack/types'
 
 export type Role = 'admin' | 'operator' | 'viewer'
-export type KeyAlgorithm = 'ecdsa-p256' | 'ecdsa-p384' | 'rsa-2048' | 'rsa-3072' | 'rsa-4096'
+export type KeyAlgorithm = 'ecdsa-p256' | 'ecdsa-p384' | 'rsa-2048' | 'rsa-3072' | 'rsa-4096' | 'ml-dsa-65'
 export type DnAttributeType = 'CN' | 'O' | 'OU' | 'C' | 'ST' | 'L' | 'E' | 'DC' | 'serialNumber'
 export interface NameConstraintSetInput {
   dns: string[]

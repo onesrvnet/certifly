@@ -293,6 +293,29 @@ describe('certificates', async () => {
       expect(names).toEqual(['certificates.issue', 'certificates.issue'])
     })
 
+    it('issues ML-DSA certificates from an ML-DSA CA, only where the template allows them', async () => {
+      const w = await world()
+      const root = await ok(w.admin, 'certificate_authorities.create', {
+        signing: 'self_signed', name: 'PQ', slug: 'pq', subject: [{ type: 'CN', value: 'PQ Root' }], validity_days: 3650, path_length: 1, key_algorithm: 'ml-dsa-65',
+      })
+      const issuing = await ok(w.admin, 'certificate_authorities.create', {
+        signing: 'internal', parent_ca_id: root.id, name: 'PQ Issuing', slug: 'pq-issuing', subject: [{ type: 'CN', value: 'PQ Issuing' }], validity_days: 365, path_length: 0, key_algorithm: 'ml-dsa-65',
+        name_constraints: { permitted: { ...none, dns: ['example.test'] }, excluded: none },
+      })
+      expect(issuing.key_algorithm).toBe('ml-dsa-65')
+      const rules = { preset: 'webserver_tls', ca_id: issuing.id, allowed_san_types: ['dns'], allowed_dns: ['*.example.test'], allow_server_keygen: true, key_usages: ['digital_signature', 'key_agreement'], extended_key_usages: ['server_auth'] }
+      const template = await ok(w.admin, 'templates.create', { ...rules, name: 'PQ', slug: 'pq', key_algorithms: ['ml-dsa-65', 'ecdsa-p256'] })
+      const usual = await ok(w.admin, 'templates.create', { ...rules, name: 'Usual', slug: 'usual' })
+      expect(usual.key_algorithms).not.toContain('ml-dsa-65')
+
+      const request = { sans: [{ type: 'dns', value: 'app.example.test' }], keygen: { algorithm: 'ml-dsa-65', format: 'pem' } }
+      expect((await w.operator.rpc('certificates.issue', { ...request, template_id: usual.id })).body.error.code).toBe('key_algorithm_not_allowed')
+      const issued = await ok(w.operator, 'certificates.issue', { ...request, template_id: template.id })
+      const detail = await ok(w.viewer, 'certificates.get', { id: issued.certificate?.id ?? issued.id })
+      expect(detail.key_algorithm).toBe('ml-dsa-65')
+      expect(new Uint8Array(await download('/api/pki/crl/pq-issuing.crl')).byteLength).toBeGreaterThan(3309)
+    })
+
     it('renews: the new certificate supersedes the old one', async () => {
       const w = await world()
       tmp.run(['req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-noenc', '-keyout', 'renew.key', '-out', 'renew.csr', '-subj', '/CN=renew.example.test', '-addext', 'subjectAltName=DNS:renew.example.test'])

@@ -42,6 +42,7 @@ const fullChainPem = computed(() => (cert.value ? cert.value.pem + (ca.value?.ch
 const date = (value: string) => d(new Date(value), { dateStyle: 'medium', timeStyle: 'short' })
 const keyLabel = computed(() => {
   const key = cert.value?.public_key
+  if (key?.type === 'ml-dsa') return t('cas.algorithms.ml-dsa-65')
   return key ? (key.type === 'ec' ? `ECDSA ${key.key_algorithm.replace('ecdsa-p', 'P-')}` : `RSA ${key.bits}`) : (ca.value?.key_algorithm ?? '')
 })
 /** Nobody should start trusting a root that is revoked or has run out. */

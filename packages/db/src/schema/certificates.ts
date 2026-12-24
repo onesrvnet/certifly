@@ -23,7 +23,7 @@ export const templateStatus = pgEnum('template_status', ['active', 'archived'])
 /** Subject attributes a template can default or let a requester set. */
 export type SubjectField = 'CN' | 'O' | 'OU' | 'C' | 'ST' | 'L' | 'E'
 export type SanKind = 'dns' | 'ip' | 'email' | 'uri'
-export type LeafKeyAlgorithm = 'ecdsa-p256' | 'ecdsa-p384' | 'rsa-2048' | 'rsa-3072' | 'rsa-4096'
+export type LeafKeyAlgorithm = 'ecdsa-p256' | 'ecdsa-p384' | 'rsa-2048' | 'rsa-3072' | 'rsa-4096' | 'ml-dsa-65'
 export type LeafKeyUsage = 'digital_signature' | 'non_repudiation' | 'key_encipherment' | 'data_encipherment' | 'key_agreement'
 /** RFC 5280 §4.2.1.12 key purposes a template can set. */
 export type LeafExtendedKeyUsage = 'server_auth' | 'client_auth' | 'code_signing' | 'email_protection' | 'time_stamping' | 'ocsp_signing'

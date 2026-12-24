@@ -16,7 +16,7 @@ export const SAN_TYPES: SanType[] = ['dns', 'ip', 'email', 'uri']
 export const SUBJECT_FIELDS: SubjectField[] = ['CN', 'O', 'OU', 'C', 'ST', 'L', 'E']
 /** Fields a template may fill in itself; the common name always comes from the request. */
 export const DEFAULTABLE_FIELDS: SubjectField[] = ['O', 'OU', 'C', 'ST', 'L', 'E']
-export const LEAF_KEY_ALGORITHMS: KeyAlgorithm[] = ['ecdsa-p256', 'ecdsa-p384', 'rsa-2048', 'rsa-3072', 'rsa-4096']
+export const LEAF_KEY_ALGORITHMS: KeyAlgorithm[] = ['ecdsa-p256', 'ecdsa-p384', 'rsa-2048', 'rsa-3072', 'rsa-4096', 'ml-dsa-65']
 export const LEAF_KEY_USAGES: LeafKeyUsage[] = ['digital_signature', 'key_encipherment', 'key_agreement', 'non_repudiation', 'data_encipherment']
 export const RSA_ONLY_USAGES: LeafKeyUsage[] = ['key_encipherment', 'data_encipherment']
 

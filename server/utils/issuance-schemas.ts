@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-const keyAlgorithm = z.enum(['ecdsa-p256', 'ecdsa-p384', 'rsa-2048', 'rsa-3072', 'rsa-4096'])
+const keyAlgorithm = z.enum(['ecdsa-p256', 'ecdsa-p384', 'rsa-2048', 'rsa-3072', 'rsa-4096', 'ml-dsa-65'])
 const subjectField = z.enum(['CN', 'O', 'OU', 'C', 'ST', 'L', 'E'])
 
 /**
@@ -16,7 +16,7 @@ export const templateSettingsSchema = {
   require_common_name: z.boolean().optional(),
   subject_defaults: z.partialRecord(subjectField, z.string().max(256)).optional(),
   allowed_subject_fields: z.array(subjectField).max(7).optional(),
-  key_algorithms: z.array(keyAlgorithm).min(1).max(5).optional(),
+  key_algorithms: z.array(keyAlgorithm).min(1).max(6).optional(),
   max_ttl_seconds: z.number().int().positive().optional(),
   default_ttl_seconds: z.number().int().positive().optional(),
   key_usages: z.array(z.enum(['digital_signature', 'non_repudiation', 'key_encipherment', 'data_encipherment', 'key_agreement'])).max(5).optional(),

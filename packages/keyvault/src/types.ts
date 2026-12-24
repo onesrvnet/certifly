@@ -1,13 +1,14 @@
 /**
  * Key algorithms certifly signs with. The default hash is fixed per algorithm (see `hashFor`).
- * Ed25519 is for SSH certificate authorities only; X.509 flows refuse it.
+ * Ed25519 is for SSH certificate authorities only; X.509 flows refuse it. ML-DSA (FIPS 204) is
+ * for X.509 only and resists quantum computers, but many clients cannot verify it yet.
  */
-export type KeyAlgorithm = 'ecdsa-p256' | 'ecdsa-p384' | 'rsa-2048' | 'rsa-3072' | 'rsa-4096' | 'ed25519'
+export type KeyAlgorithm = 'ecdsa-p256' | 'ecdsa-p384' | 'rsa-2048' | 'rsa-3072' | 'rsa-4096' | 'ed25519' | 'ml-dsa-65'
 
-/** `none` is Ed25519, which hashes internally. SHA-512 is only for RSA keys signing SSH certificates. */
+/** `none` is Ed25519 and ML-DSA, which hash internally. SHA-512 is only for RSA keys signing SSH certificates. */
 export type HashAlgorithm = 'SHA-256' | 'SHA-384' | 'SHA-512' | 'none'
 
-export const KEY_ALGORITHMS: readonly KeyAlgorithm[] = ['ecdsa-p256', 'ecdsa-p384', 'rsa-2048', 'rsa-3072', 'rsa-4096', 'ed25519']
+export const KEY_ALGORITHMS: readonly KeyAlgorithm[] = ['ecdsa-p256', 'ecdsa-p384', 'rsa-2048', 'rsa-3072', 'rsa-4096', 'ed25519', 'ml-dsa-65']
 
 /** The envelope scheme: AES-256-GCM for the key under its DEK and for the DEK under the KEK. */
 export const ENVELOPE_ALG = 'aes-256-gcm-envelope-v1'
@@ -47,7 +48,7 @@ export interface GeneratedKey {
 export interface Signer {
   readonly key_algorithm: KeyAlgorithm
   readonly hash: HashAlgorithm
-  /** Signature in WebCrypto format: PKCS#1 v1.5 for RSA, r || s (IEEE P1363) for ECDSA. */
+  /** Signature in WebCrypto format: PKCS#1 v1.5 for RSA, r || s (IEEE P1363) for ECDSA, as is for the others. */
   sign(data: Uint8Array): Promise<Uint8Array<ArrayBuffer>>
 }
 

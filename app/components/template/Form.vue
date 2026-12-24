@@ -246,7 +246,8 @@ watch(
           <div class="grid gap-2 sm:grid-cols-2">
             <Label v-for="algorithm in LEAF_KEY_ALGORITHMS" :key="algorithm" class="font-normal">
               <Checkbox :model-value="form.key_algorithms.includes(algorithm)" :disabled="disabled" @update:model-value="setAlgorithm(algorithm, $event)" />
-              {{ t(`cas.algorithms.${algorithm}`) }}
+              {{ algorithm === 'ml-dsa-65' ? `${t('cas.algorithms.ml-dsa-65')} ${t('templates.form.experimental')}` : t(`cas.algorithms.${algorithm}`) }}
+              <InfoTip v-if="algorithm === 'ml-dsa-65'" :text="t('templates.form.mlDsaHint')" />
             </Label>
           </div>
           <FieldError v-if="error('key_algorithms')">{{ error('key_algorithms') }}</FieldError>

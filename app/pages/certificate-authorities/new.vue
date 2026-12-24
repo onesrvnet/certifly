@@ -17,7 +17,7 @@ const router = useRouter()
 useHead({ title: () => t('cas.new.title') })
 
 const DAY_MS = 24 * 60 * 60 * 1000
-const ALGORITHMS: KeyAlgorithm[] = ['ecdsa-p384', 'ecdsa-p256', 'rsa-4096', 'rsa-3072', 'rsa-2048']
+const ALGORITHMS: KeyAlgorithm[] = ['ecdsa-p384', 'ecdsa-p256', 'rsa-4096', 'rsa-3072', 'rsa-2048', 'ml-dsa-65']
 const PATH_LENGTHS = ['unlimited', '0', '1', '2', '3', '4'] as const
 const KINDS = [
   { value: 'self_signed', icon: LandmarkIcon },
@@ -47,6 +47,23 @@ const form = reactive({
   path_length: (kind.value === 'external' ? '1' : 'unlimited') as (typeof PATH_LENGTHS)[number],
   name_constraints: emptyConstraints(),
 })
+
+// The switch and the list show the same choice. Switching it off brings back the last usual algorithm.
+let usualAlgorithm: KeyAlgorithm = form.key_algorithm
+watch(
+  () => form.key_algorithm,
+  (algorithm) => {
+    if (algorithm !== 'ml-dsa-65') usualAlgorithm = algorithm
+  },
+)
+const quantumSafe = computed({
+  get: () => form.key_algorithm === 'ml-dsa-65',
+  set: (on) => (form.key_algorithm = on ? 'ml-dsa-65' : usualAlgorithm),
+})
+const algorithmLabel = (algorithm: KeyAlgorithm) => {
+  const note = algorithm === 'ecdsa-p384' ? t('cas.recommended') : algorithm === 'ml-dsa-65' ? t('cas.quantumSafeNote') : ''
+  return [t(`cas.algorithms.${algorithm}`), note].filter(Boolean).join(' ')
+}
 
 const parent = computed(() => parents.value.find((p) => p.id === form.parent_ca_id) ?? null)
 const parentDaysLeft = computed(() => (parent.value?.not_after ? Math.floor((new Date(parent.value.not_after).getTime() - Date.now()) / DAY_MS) - 1 : null))
@@ -215,7 +232,7 @@ const submit = useAction(async () => {
             <Select v-model="form.key_algorithm">
               <SelectTrigger id="ca-algorithm" class="w-full"><SelectValue /></SelectTrigger>
               <SelectContent>
-                <SelectItem v-for="algorithm in ALGORITHMS" :key="algorithm" :value="algorithm">{{ algorithm === 'ecdsa-p384' ? `${t(`cas.algorithms.${algorithm}`)} ${t('cas.recommended')}` : t(`cas.algorithms.${algorithm}`) }}</SelectItem>
+                <SelectItem v-for="algorithm in ALGORITHMS" :key="algorithm" :value="algorithm">{{ algorithmLabel(algorithm) }}</SelectItem>
               </SelectContent>
             </Select>
           </Field>
@@ -231,6 +248,20 @@ const submit = useAction(async () => {
               </SelectContent>
             </Select>
           </Field>
+          <Field orientation="horizontal" class="sm:col-span-2">
+            <Switch id="ca-quantum-safe" v-model="quantumSafe" />
+            <FieldContent>
+              <div class="flex items-center gap-1.5">
+                <FieldLabel for="ca-quantum-safe">{{ t('cas.new.quantumSafe') }}</FieldLabel>
+                <InfoTip :text="t('cas.new.quantumSafeTip')" />
+              </div>
+            </FieldContent>
+          </Field>
+          <Alert v-if="quantumSafe" class="border-warning/40 bg-warning-soft text-warning sm:col-span-2">
+            <TriangleAlertIcon />
+            <AlertTitle>{{ t('cas.new.quantumSafeTitle') }}</AlertTitle>
+            <AlertDescription class="text-foreground">{{ t('cas.new.quantumSafeText') }}</AlertDescription>
+          </Alert>
           <Field v-if="kind !== 'external'" class="sm:col-span-2">
             <div class="flex items-center gap-1.5">
               <FieldLabel for="ca-validity">{{ t('cas.new.validity') }}</FieldLabel>

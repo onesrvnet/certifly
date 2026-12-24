@@ -13,7 +13,7 @@ import {
 } from './certificate'
 import { bytes, certificateToPem, parseCertificate, parseCertificateBundle, type CertificateInput } from './encoding'
 import { PkiError } from './errors'
-import { describePublicKey } from './keys'
+import { describePublicKey, verifyKeyParams } from './keys'
 import {
   isEmptyNameConstraints,
   nameConstraintsExtension,
@@ -211,9 +211,7 @@ export interface ImportValidation {
 async function canonicalSpki(spki: Uint8Array): Promise<Uint8Array | null> {
   try {
     const key = new x509.PublicKey(bytes(spki))
-    const alg = key.algorithm as Algorithm & { namedCurve?: string }
-    const params = alg.name === 'ECDSA' ? { name: 'ECDSA', namedCurve: alg.namedCurve! } : { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }
-    const imported = await crypto.subtle.importKey('spki', bytes(spki), params, true, ['verify'])
+    const imported = await crypto.subtle.importKey('spki', bytes(spki), verifyKeyParams(key), true, ['verify'])
     return new Uint8Array(await crypto.subtle.exportKey('spki', imported))
   } catch {
     return null

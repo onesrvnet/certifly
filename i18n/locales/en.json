@@ -818,7 +818,7 @@
     "san_types_required": "Allow at least one SAN type.",
     "invalid_subject_defaults": "Check the subject defaults. The country must be two capital letters; the common name has no default.",
     "common_name_not_allowed": "The common name does not fit the template: it must be a field requests may set, and a host name must match a domain pattern.",
-    "invalid_key_usages": "Choose at least one key usage that EC keys can have, such as digital signature.",
+    "invalid_key_usages": "Choose at least one key usage that every allowed key type can have, such as digital signature.",
     "invalid_extended_key_usages": "The extended key usage does not fit what the template issues.",
     "unknown_preset": "This preset does not exist.",
     "template_archived": "The template is archived.",
@@ -951,7 +951,8 @@
       "ecdsa-p384": "ECDSA P-384",
       "rsa-2048": "RSA 2048",
       "rsa-3072": "RSA 3072",
-      "rsa-4096": "RSA 4096"
+      "rsa-4096": "RSA 4096",
+      "ml-dsa-65": "ML-DSA-65"
     },
     "new": {
       "title": "New certificate authority",
@@ -991,6 +992,10 @@
       "locality": "Locality (L)",
       "key": "Key & validity",
       "algorithm": "Key algorithm",
+      "quantumSafe": "Quantum-safe (experimental)",
+      "quantumSafeTip": "Signs with ML-DSA-65, which a quantum computer cannot forge.",
+      "quantumSafeTitle": "Not all clients can verify these certificates",
+      "quantumSafeText": "Many browsers and devices do not support ML-DSA yet. Use this CA only for clients you have tested.",
       "validity": "Validity in days",
       "validityHint": "{years} years. Roots usually last 10 to 20 years, intermediates less.",
       "validityExternal": "The root that signs the CSR decides the validity.",
@@ -1178,7 +1183,8 @@
         "outside": "Outside certifly"
       }
     },
-    "recommended": "(recommended)"
+    "recommended": "(recommended)",
+    "quantumSafeNote": "(quantum-safe)"
   },
   "templates": {
     "description": "A template holds the rules a certificate is issued under: which CA signs it, which names it may carry, its usages and lifetime.",
@@ -1285,6 +1291,8 @@
       "allowedSubjectFields": "Fields requests may set",
       "defaultFor": "Default {field}",
       "keyAlgorithms": "Allowed key algorithms",
+      "experimental": "(experimental)",
+      "mlDsaHint": "Quantum-safe keys. Many clients cannot use such certificates yet.",
       "allowKeygen": "Let certifly generate keys",
       "allowKeygenHint": "Without this, requests must bring a CSR.",
       "defaultTtl": "Default lifetime (days)",
@@ -2236,6 +2244,12 @@
       "duration": "Duration",
       "reason": "Ended because",
       "recorded": "Recorded",
+      "keyExchange": "Key exchange",
+      "quantumSafe": "Quantum-safe",
+      "notQuantumSafe": "Not quantum-safe",
+      "keyExchangeClient": "The SSH client offered no quantum-safe key exchange. OpenSSH has one that works with the gateway since version 9.9.",
+      "keyExchangeHost": "The host offered no quantum-safe key exchange. OpenSSH has one that works with the gateway since version 9.9.",
+      "keyExchangeNames": "Client to gateway: {client}. Gateway to host: {host}.",
       "end": "End session",
       "endTitle": "End this session?",
       "endText": "The connection closes within seconds. Programs running in it are stopped.",

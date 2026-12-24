@@ -130,6 +130,7 @@ describe.skipIf(!hasSshKeygen || !hasGo || !existsSync(SSHD))('the ssh gateway p
       return typeof id === 'string' ? id : ''
     }
     const session = async (id: string) => (await admin.rpc('ssh_sessions.get', { id })).body.data
+    const keyExchange = (id: string) => until('the key exchanges', async () => (await session(id)).key_exchange)
     const ended = (id: string) => until('the end of the session', async () => ((s) => s.status === 'ended' && s)(await session(id)))
     /** Everything the recordings of a session hold. */
     async function recordings(id: string) {
@@ -148,7 +149,7 @@ describe.skipIf(!hasSshKeygen || !hasGo || !existsSync(SSHD))('the ssh gateway p
         }),
       )
     }
-    return { admin, key, dev: dev as Client, created, gateway, run, host, hostGroup, ssh, answer, session, ended, recordings }
+    return { keyExchange, admin, key, dev: dev as Client, created, gateway, run, host, hostGroup, ssh, answer, session, ended, recordings }
   }
 
   /** Another sshd that knows nothing of certifly yet, and the join script pointed at it. */
@@ -228,6 +229,15 @@ describe.skipIf(!hasSshKeygen || !hasGo || !existsSync(SSHD))('the ssh gateway p
     expect(stderr).toContain('oops')
     expect(stderr).toMatch(new RegExp(`Host   web1\\.prod\\.corp\\s+Login  ${ME}\\s+Code   \\w{4}-\\w{4}`))
     expect(await w.ended(client.id)).toMatchObject({ end_reason: 'closed', recorded: true })
+    const local = await w.keyExchange(client.id)
+    expect(local.client_quantum_safe).toBe(local.client.startsWith('mlkem'))
+    expect(local.host_quantum_safe).toBe(local.host.startsWith('mlkem'))
+
+    // A client that only knows the old way still gets in.
+    const old = await w.ssh(['true'], { user: `${ME}+web1`, args: ['-oKexAlgorithms=curve25519-sha256'] })
+    expect((await old.done).code).toBe(0)
+    expect(await w.keyExchange(old.id)).toMatchObject({ client: 'curve25519-sha256', client_quantum_safe: false })
+
     const [recording, ...others] = await w.recordings(client.id)
     expect(others).toEqual([])
     expect(recording).toMatchObject({ finished: true, header: { version: 2, command: 'echo grüße; echo oops >&2; exit 7' } })

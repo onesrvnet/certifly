@@ -187,6 +187,7 @@ func (s *session) connect(ctx context.Context) {
 	reason, message, err := s.dial(ctx)
 	if err == nil {
 		s.gateway.log.Info("session started", "session", s.id, "host", s.host, "login", s.login, "source", s.source, "recorded", s.target.Recorded)
+		go s.reportKeyExchanges(ctx)
 		go keepAlive(s.upstream, s.upstream.Close)
 		go func() {
 			_ = s.upstream.Wait()
@@ -204,6 +205,26 @@ func (s *session) connect(ctx context.Context) {
 	s.mu.Unlock()
 	// A client without a shell, only there to forward ports, would otherwise wait forever.
 	time.AfterFunc(3*time.Second, func() { s.client.Close() })
+}
+
+func (s *session) reportKeyExchanges(ctx context.Context) {
+	client, host := keyExchange(s.client.Conn), keyExchange(s.upstream.Conn)
+	if client == "" || host == "" {
+		return
+	}
+	// A single command may be over before this is through.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	if err := s.gateway.api.keyExchanges(ctx, s.id, client, host); err != nil {
+		s.gateway.log.Info("could not report the key exchanges", "session", s.id, "client", client, "host", host, "error", err)
+	}
+}
+
+func keyExchange(conn ssh.Conn) string {
+	if c, ok := conn.(ssh.AlgorithmsConnMetadata); ok {
+		return c.Algorithms().KeyExchange
+	}
+	return ""
 }
 
 func (s *session) dial(ctx context.Context) (reason, message string, err error) {

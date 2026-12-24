@@ -1,6 +1,6 @@
 import { type Executor, schema } from '@certifly/db'
 import { buildSshCertificate, canonicalIp, generateSshSerial, ipInCidr, parseAuthorizedKey, parseIp } from '@certifly/pki'
-import { and, asc, count, desc, eq, gt, inArray, isNull, lt, notInArray, or } from 'drizzle-orm'
+import { and, asc, count, desc, eq, gt, inArray, isNotNull, isNull, lt, notInArray, or } from 'drizzle-orm'
 import { eventFor, recordEvent, systemEvent, withTransaction } from './audit'
 import { assertStepUp } from './auth/sessions'
 import { userCode } from './cli-auth'
@@ -294,6 +294,31 @@ export async function signSshSession(ctx: Context, gateway: SshGatewayRow, input
     )
     return { session: row!, certificate: certificate.line, address: host.address ?? host.hostnames[0]!, port: host.port, host_public_keys: host.public_keys, port_forwarding: group.user_extensions.includes('permit-port-forwarding') }
   })
+}
+
+/** Key exchanges that a quantum computer cannot undo, so a recorded connection stays secret. */
+const QUANTUM_SAFE_KEY_EXCHANGES = new Set([
+  'mlkem768x25519-sha256',
+  'mlkem768nistp256-sha256',
+  'mlkem1024nistp384-sha384',
+  'sntrup761x25519-sha512',
+  'sntrup761x25519-sha512@openssh.com',
+])
+export const isQuantumSafeKeyExchange = (name: string) => QUANTUM_SAFE_KEY_EXCHANGES.has(name)
+
+/**
+ * The gateway says how both connections of a session agreed on their keys, once it is through to
+ * the host. Repeating the call changes nothing. The audit log has the connection itself already.
+ */
+export async function updateGatewaySession(ctx: Context, gateway: SshGatewayRow, input: { session_id: string; client_key_exchange: string; host_key_exchange: string }): Promise<void> {
+  const { session_id, client_key_exchange, host_key_exchange } = input
+  const s = schema.sshSessions
+  const rows = await ctx.db
+    .update(s)
+    .set({ client_key_exchange, host_key_exchange })
+    .where(and(eq(s.id, session_id), eq(s.gateway_id, gateway.id), isNotNull(s.started_at)))
+    .returning({ id: s.id })
+  if (!rows.length) throw notFound()
 }
 
 /** The gateway closed a session, or could not open it. Repeating the call changes nothing. */

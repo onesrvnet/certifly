@@ -39,6 +39,9 @@ export const sshSessions = pgTable(
     recorded: boolean().notNull().default(false),
     /** Serial of the certificate the gateway logged in to the host with. */
     certificate_serial: text(),
+    /** How the person's client and the gateway agreed on keys, and the gateway and the host. Null until the gateway says. */
+    client_key_exchange: text(),
+    host_key_exchange: text(),
     started_at: timestamp({ withTimezone: true }),
     /** The gateway learns this at its next sync and closes the connection. */
     end_requested_at: timestamp({ withTimezone: true }),

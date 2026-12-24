@@ -5,7 +5,7 @@ import { PkiError } from './errors'
 export type { HashAlgorithm, KeyAlgorithm, Signer } from '@certifly/keyvault'
 
 /** WebCrypto parameters for signing with a key of this algorithm. */
-export function signingAlgorithm(algorithm: KeyAlgorithm): EcdsaParams & EcKeyAlgorithm | RsaHashedKeyAlgorithm {
+export function signingAlgorithm(algorithm: KeyAlgorithm): (EcdsaParams & EcKeyAlgorithm) | RsaHashedKeyAlgorithm | Algorithm {
   switch (algorithm) {
     case 'ecdsa-p256':
       return { name: 'ECDSA', namedCurve: 'P-256', hash: 'SHA-256' } as EcdsaParams & EcKeyAlgorithm
@@ -20,6 +20,8 @@ export function signingAlgorithm(algorithm: KeyAlgorithm): EcdsaParams & EcKeyAl
         modulusLength: Number(algorithm.slice(4)),
         publicExponent: new Uint8Array([1, 0, 1]),
       }
+    case 'ml-dsa-65':
+      return { name: 'ML-DSA-65' }
     default:
       throw new PkiError('unsupported_key', `Unsupported signing algorithm: ${String(algorithm)}`)
   }
@@ -62,7 +64,9 @@ export function x509Signing(signer: Signer): X509Signing {
           if (key !== signingKey) return target.sign(alg as AlgorithmIdentifier, key, data)
           const name = typeof alg === 'string' ? alg : alg.name
           const hash = hashName(typeof alg === 'string' ? undefined : alg.hash)
-          if (name !== algorithm.name || (hash !== undefined && hash !== signer.hash)) {
+          // x509 fills in SHA-256 when an algorithm names no hash; ML-DSA has none to choose.
+          const wrongHash = signer.hash !== 'none' && hash !== undefined && hash !== signer.hash
+          if (name !== algorithm.name || wrongHash) {
             throw new PkiError('signer_mismatch', 'The signer cannot produce the requested signature algorithm')
           }
           const view = ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data)

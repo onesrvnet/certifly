@@ -18,7 +18,7 @@ const common = {
     .array(z.object({ type: z.enum(['CN', 'O', 'OU', 'C', 'ST', 'L', 'E', 'DC', 'serialNumber']), value: z.string().trim().min(1).max(256) }))
     .min(1)
     .max(20),
-  key_algorithm: z.enum(['ecdsa-p256', 'ecdsa-p384', 'rsa-2048', 'rsa-3072', 'rsa-4096']).default('ecdsa-p384'),
+  key_algorithm: z.enum(['ecdsa-p256', 'ecdsa-p384', 'rsa-2048', 'rsa-3072', 'rsa-4096', 'ml-dsa-65']).default('ecdsa-p384'),
   path_length: z.number().int().min(0).max(16).nullable(),
   name_constraints: z.object({ permitted: constraintSet, excluded: constraintSet }).nullable().optional(),
   crl_validity_hours: z.number().int().min(1).max(8784).optional(),
