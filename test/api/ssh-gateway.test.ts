@@ -190,6 +190,14 @@ describe.skipIf(!hasSshKeygen)('ssh gateways and their sessions', async () => {
     expect((await w.sign(id)).body.error.code).toBe('ssh_session_not_approved')
     expect((await w.start()).body.data).toMatchObject({ status: 'pending', login: 'dev' })
 
+    const keyExchange = async () => (await w.dev.rpc('ssh_sessions.get', { id })).body.data.key_exchange
+    expect(await keyExchange()).toBeNull()
+    const exchanges = { session_id: id, client_key_exchange: 'mlkem768x25519-sha256', host_key_exchange: 'curve25519-sha256' }
+    expect((await w.gw('ssh_gateway_sessions.update', exchanges)).status).toBe(200)
+    expect(await keyExchange()).toEqual({ client: 'mlkem768x25519-sha256', host: 'curve25519-sha256', client_quantum_safe: true, host_quantum_safe: false })
+    expect((await w.gw('ssh_gateway_sessions.update', { ...exchanges, host_key_exchange: 'a b' })).status).toBe(400)
+    expect((await w.dev.rpc('ssh_gateway_sessions.update', exchanges)).status).toBe(401)
+
     expect((await w.gw('ssh_gateway_sessions.end', { session_id: id, reason: 'closed' })).status).toBe(200)
     expect((await w.dev.rpc('ssh_sessions.get', { id })).body.data).toMatchObject({ status: 'ended', end_reason: 'closed', recorded: true })
     const [host] = (await w.admin.rpc('ssh_hosts.list')).body.data
@@ -231,6 +239,10 @@ describe.skipIf(!hasSshKeygen)('ssh gateways and their sessions', async () => {
     expect((await other('ssh_gateway_sessions.start', { public_key: w.key.pub, host: 'web1.prod.corp', source_ip: LAPTOP })).body.error.code).toBe('ssh_host_not_found')
     expect((await other('ssh_gateway_sessions.poll', { session_id })).status).toBe(404)
     expect((await other('ssh_gateway_sessions.end', { session_id, reason: 'closed' })).status).toBe(404)
+    // Nor can anyone report on a session that has not connected.
+    const exchanges = { session_id, client_key_exchange: 'curve25519-sha256', host_key_exchange: 'curve25519-sha256' }
+    expect((await other('ssh_gateway_sessions.update', exchanges)).status).toBe(404)
+    expect((await w.gw('ssh_gateway_sessions.update', exchanges)).status).toBe(404)
 
     // Access that went away while the person was approving.
     await w.dev.rpc('ssh_session_requests.approve', { id: session_id })

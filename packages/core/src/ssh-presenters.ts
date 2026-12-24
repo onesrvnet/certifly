@@ -9,7 +9,7 @@ import { securityKeyModel, type SshSecurityKeyEnrollmentRow, type SshSecurityKey
 import type { SshGatewayRow } from './ssh-gateways'
 import type { SshRecordingRow } from './ssh-recordings'
 import type { SshKeyOwner, SshUserKeyRow } from './ssh-user-keys'
-import { sshSessionApprovalUrl, SSH_SESSION_POLL_SECONDS, type SshSessionListRow, type SshSessionRow, type SshSessionTarget } from './ssh-sessions'
+import { isQuantumSafeKeyExchange, sshSessionApprovalUrl, SSH_SESSION_POLL_SECONDS, type SshSessionListRow, type SshSessionRow, type SshSessionTarget } from './ssh-sessions'
 import type { Context } from './context'
 import type { SshHostListRow } from './ssh-hosts'
 
@@ -248,6 +248,15 @@ export function presentSshSession(actor: Actor, session: SshSessionListRow) {
     source_ip: session.source_ip,
     client_version: session.client_version,
     recorded: session.recorded,
+    key_exchange:
+      session.client_key_exchange && session.host_key_exchange
+        ? {
+            client: session.client_key_exchange,
+            host: session.host_key_exchange,
+            client_quantum_safe: isQuantumSafeKeyExchange(session.client_key_exchange),
+            host_quantum_safe: isQuantumSafeKeyExchange(session.host_key_exchange),
+          }
+        : null,
     approved_at: iso(session.approved_at),
     approved_by_session_id: session.approved_by_session_id,
     started_at: iso(session.started_at),

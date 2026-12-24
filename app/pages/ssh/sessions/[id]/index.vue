@@ -51,6 +51,20 @@ onMounted(() => {
 onBeforeUnmount(() => clearInterval(timer))
 
 const ICONS: Record<SshRecording['kind'], Component> = { shell: SquareTerminalIcon, command: TerminalIcon, sftp: FolderSyncIcon, port_forwarding: ArrowLeftRightIcon }
+/** Whether someone who records the connection could read it once there are quantum computers. */
+const keyExchange = computed(() => {
+  const k = session.value!.key_exchange
+  if (!k) return null
+  const safe = k.client_quantum_safe && k.host_quantum_safe
+  const sides = [!k.client_quantum_safe && t('sshSessions.detail.keyExchangeClient'), !k.host_quantum_safe && t('sshSessions.detail.keyExchangeHost')].filter((side) => !!side)
+  const names = t('sshSessions.detail.keyExchangeNames', { client: k.client, host: k.host })
+  return {
+    label: t('sshSessions.detail.keyExchange'),
+    value: safe ? t('sshSessions.detail.quantumSafe') : t('sshSessions.detail.notQuantumSafe'),
+    info: [...sides, names].join(' '),
+    warn: !safe,
+  }
+})
 const facts = computed(() => {
   const s = session.value!
   const seconds = s.started_at && s.ended_at ? (new Date(s.ended_at).getTime() - new Date(s.started_at).getTime()) / 1000 : null
@@ -66,7 +80,8 @@ const facts = computed(() => {
     seconds !== null && { label: t('sshSessions.detail.duration'), value: clockLabel(seconds) },
     reason && { label: t('sshSessions.detail.reason'), value: reason },
     s.started_at && { label: t('sshSessions.detail.recorded'), value: s.recorded ? t('common.yes') : t('common.no') },
-  ].filter((fact) => !!fact) as { label: string; value?: string; time?: string; to?: string; mono?: boolean }[]
+    keyExchange.value,
+  ].filter((fact) => !!fact) as { label: string; value?: string; time?: string; to?: string; mono?: boolean; info?: string; warn?: boolean }[]
 })
 
 const endOpen = ref(false)
@@ -111,10 +126,11 @@ const remove = useAction(async () => {
             <dl class="grid gap-x-6 gap-y-3 text-sm" :class="canWatch ? 'grid-cols-2 md:grid-cols-3 xl:grid-cols-1' : 'sm:grid-cols-2'">
               <div v-for="fact in facts" :key="fact.label" class="min-w-0">
                 <dt class="text-xs text-muted-foreground">{{ fact.label }}</dt>
-                <dd :class="fact.mono ? 'truncate font-mono text-xs leading-5' : 'break-words'" :title="fact.value">
+                <dd :class="[fact.mono ? 'truncate font-mono text-xs leading-5' : 'break-words', fact.info && 'flex items-center gap-1', fact.warn && 'text-warning']" :title="fact.info ? undefined : fact.value">
                   <NuxtLink v-if="fact.to" :to="fact.to" class="text-primary underline-offset-4 hover:underline">{{ fact.value }}</NuxtLink>
                   <LocalTime v-else-if="fact.time" :value="fact.time" />
                   <template v-else>{{ fact.value }}</template>
+                  <InfoTip v-if="fact.info" :text="fact.info" />
                 </dd>
               </div>
             </dl>

@@ -188,6 +188,22 @@ func (c *certifly) sign(ctx context.Context, sessionID string, key ssh.PublicKey
 	return out.Data, err
 }
 
+// keyExchanges reports how both connections of a session agreed on their keys. An older certifly
+// does not know the call, and the session does not depend on it.
+func (c *certifly) keyExchanges(ctx context.Context, sessionID, client, host string) error {
+	var err error
+	for try := range 3 {
+		if try > 0 && !sleep(ctx, time.Duration(try)*time.Second) {
+			break
+		}
+		in := map[string]string{"session_id": sessionID, "client_key_exchange": client, "host_key_exchange": host}
+		if err = c.call(ctx, "ssh_gateway_sessions.update", in, nil); !temporary(err) {
+			break
+		}
+	}
+	return err
+}
+
 // end reports that a session is over. certifly would find out by itself, later and without the
 // reason, so after a few tries the gateway leaves it at that.
 func (c *certifly) end(ctx context.Context, sessionID, reason string) error {
