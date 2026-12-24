@@ -187,9 +187,13 @@ function caPermissions(actor: Actor, ca: CaRow) {
   }
 }
 
-/** A CA as lists show it. `chain_subjects` names the outside chain of an externally signed CA, issuer first. */
+/**
+ * A CA as lists show it. For an externally signed CA, `chain_subjects` names the outside chain,
+ * issuer first, and `outside_root` is the root at its end.
+ */
 export function presentCertificateAuthority(actor: Actor, row: CaListRow) {
   const { ca } = row
+  const root = row.chain.at(-1)
   return {
     id: ca.id,
     slug: ca.slug,
@@ -200,7 +204,8 @@ export function presentCertificateAuthority(actor: Actor, row: CaListRow) {
     status: ca.status,
     subject_dn: ca.subject_dn,
     issuer_dn: row.issuer_dn,
-    chain_subjects: row.chain_subjects,
+    chain_subjects: row.chain.map((c) => c.subject),
+    outside_root: root ? { subject: root.subject, not_after: root.not_after.toISOString(), fingerprint_sha256: root.fingerprint_sha256, pem: root.pem } : null,
     key_algorithm: ca.key_algorithm,
     max_path_length: ca.max_path_length,
     name_constraints: ca.name_constraints,
@@ -270,7 +275,7 @@ export function presentCertificateAuthorityDetail(actor: Actor, detail: CaDetail
     ...presentCertificateAuthority(actor, {
       ca,
       issuer_dn: detail.active_certificate?.issuer ?? null,
-      chain_subjects: ca.signing === 'external' ? detail.chain.map((c) => c.subject) : [],
+      chain: ca.signing === 'external' ? detail.chain : [],
     }),
     active_certificate: detail.active_certificate ? presentCertificateInfo(detail.active_certificate) : null,
     chain: detail.chain.map(presentCertificateInfo),

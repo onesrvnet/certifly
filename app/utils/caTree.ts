@@ -1,9 +1,12 @@
 import type { CertificateAuthority } from '~/types/api'
 
+/** The certificate of a root that certifly has no key for. */
+export type OutsideRoot = NonNullable<CertificateAuthority['outside_root']>
+
 /** One row of the CA tree: a CA, or a CA outside certifly that signed one (shown by its subject only). */
 export type CaTreeRow =
   | { kind: 'ca'; key: string; depth: number; ca: CertificateAuthority }
-  | { kind: 'outside'; key: string; depth: number; subject: string }
+  | { kind: 'outside'; key: string; depth: number; subject: string; root: OutsideRoot | null }
 
 /**
  * Orders CAs as a tree from the flat list: children under their parent, alphabetically. An
@@ -23,6 +26,7 @@ export function caTree(cas: readonly CertificateAuthority[]): CaTreeRow[] {
   interface Outside {
     subject: string
     path: string
+    root: OutsideRoot | null
     nested: Map<string, Outside>
     cas: CertificateAuthority[]
   }
@@ -40,7 +44,9 @@ export function caTree(cas: readonly CertificateAuthority[]): CaTreeRow[] {
     let key = ''
     for (const subject of path) {
       key += `/${subject}`
-      node = level.get(subject) ?? { subject, path: key, nested: new Map(), cas: [] }
+      node = level.get(subject) ?? { subject, path: key, root: null, nested: new Map(), cas: [] }
+      // Of a root that was renewed under the same name, the certificate that lasts longest counts.
+      if (level === outsideRoots && ca.outside_root && (!node.root || ca.outside_root.not_after > node.root.not_after)) node.root = ca.outside_root
       level.set(subject, node)
       level = node.nested
     }
@@ -53,7 +59,7 @@ export function caTree(cas: readonly CertificateAuthority[]): CaTreeRow[] {
     for (const child of (children.get(ca.id) ?? []).sort(byName)) addCa(child, depth + 1)
   }
   const addOutside = (node: Outside, depth: number) => {
-    rows.push({ kind: 'outside', key: `outside:${node.path}`, depth, subject: node.subject })
+    rows.push({ kind: 'outside', key: `outside:${node.path}`, depth, subject: node.subject, root: node.root })
     for (const nested of [...node.nested.values()].sort((a, b) => a.subject.localeCompare(b.subject))) addOutside(nested, depth + 1)
     for (const ca of node.cas.sort(byName)) addCa(ca, depth + 1)
   }

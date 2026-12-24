@@ -1,14 +1,13 @@
 <script setup lang="ts">
 import { TriangleAlertIcon } from '@lucide/vue'
 
-import type { CertificateAuthorityDetail } from '~/types/api'
+import type { OutsideRoot } from '~/utils/caTree'
 
-/** The command that makes a device trust a CA's root, for each system. */
+/** The command that makes a device trust a root certificate, for each system. */
 const open = defineModel<boolean>('open', { default: false })
-const props = defineProps<{ ca: Pick<CertificateAuthorityDetail, 'active_certificate' | 'chain'> }>()
+defineProps<{ root: Omit<OutsideRoot, 'not_after'> | null }>()
 const { t } = useI18n()
 
-const root = computed(() => rootCertificateOf(props.ca))
 const system = ref<InstallSystem>('debian')
 </script>
 

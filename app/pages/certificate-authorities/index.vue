@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { GlobeIcon, LandmarkIcon, NetworkIcon, PlusIcon } from '@lucide/vue'
+import { GlobeIcon, LandmarkIcon, MonitorDownIcon, NetworkIcon, PlusIcon } from '@lucide/vue'
 
 import type { CertificateAuthority } from '~/types/api'
 
@@ -28,6 +28,15 @@ async function loadAll() {
 const { data: cas, status } = await useAsyncData('certificate-authorities', loadAll, { default: () => [] as CertificateAuthority[] })
 const rows = computed(() => caTree(cas.value))
 const canCreate = computed(() => auth.can('instance', 'create_certificate_authority'))
+
+const installing = shallowRef<OutsideRoot | null>(null)
+const installOpen = ref(false)
+function install(root: OutsideRoot) {
+  installing.value = root
+  installOpen.value = true
+}
+/** Nobody should start trusting a root that has run out. */
+const canInstall = (root: OutsideRoot | null): root is OutsideRoot => !!root && new Date(root.not_after) > new Date()
 
 const iconFor = (ca: CertificateAuthority) => (ca.signing === 'self_signed' ? LandmarkIcon : NetworkIcon)
 </script>
@@ -60,6 +69,9 @@ const iconFor = (ca: CertificateAuthority) => (ca.signing === 'self_signed' ? La
         <div v-if="row.kind === 'outside'" class="flex items-center gap-3 py-3 pr-3 pl-[calc(0.75rem+var(--depth)*1rem)] text-sm text-muted-foreground sm:pl-[calc(1rem+var(--depth)*1.75rem)]" :title="t('cas.outsideRootHint')">
           <GlobeIcon class="size-4 shrink-0" />
           <span class="min-w-0 flex-1 truncate">{{ commonNameOf(row.subject) }}</span>
+          <Button v-if="canInstall(row.root)" variant="outline" size="sm" class="max-sm:size-8 max-sm:px-0" :aria-label="t('cas.install.button')" @click="install(row.root)">
+            <MonitorDownIcon /><span class="max-sm:hidden">{{ t('cas.install.button') }}</span>
+          </Button>
           <Badge variant="outline" class="text-muted-foreground">{{ t('cas.outsideRoot') }}</Badge>
         </div>
         <NuxtLink v-else :to="`/certificate-authorities/${row.ca.id}`" class="flex items-start gap-3 py-3 pr-3 pl-[calc(0.75rem+var(--depth)*1rem)] hover:bg-accent/50 focus-visible:bg-accent/50 focus-visible:outline-none sm:pl-[calc(1rem+var(--depth)*1.75rem)]">
@@ -80,5 +92,7 @@ const iconFor = (ca: CertificateAuthority) => (ca.signing === 'self_signed' ? La
         </NuxtLink>
       </li>
     </ul>
+
+    <CaInstallRootDialog v-model:open="installOpen" :root="installing" />
   </div>
 </template>

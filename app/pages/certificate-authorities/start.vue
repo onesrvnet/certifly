@@ -54,7 +54,7 @@ const install = useAction(async () => {
           <Button variant="ghost" as-child><NuxtLink to="/">{{ t('setup.done.dashboard') }}</NuxtLink></Button>
         </div>
       </CardContent>
-      <CaInstallRootDialog v-if="root" v-model:open="installOpen" :ca="root" />
+      <CaInstallRootDialog v-if="root" v-model:open="installOpen" :root="rootCertificateOf(root)" />
     </Card>
 
     <Card v-else>

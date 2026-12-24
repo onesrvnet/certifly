@@ -228,7 +228,7 @@ const olderCrls = computed(() => ca.value?.crls.filter((crl) => !crl.active) ?? 
       </Card>
     </div>
 
-    <CaInstallRootDialog v-model:open="installOpen" :ca="ca" />
+    <CaInstallRootDialog v-model:open="installOpen" :root="rootCertificateOf(ca)" />
     <CaImportDialog v-model:open="importOpen" :ca="ca" @imported="replace" />
     <CaRenewDialog v-model:open="renewOpen" :ca="ca" @renewed="replace" />
     <CaDisableDialog v-model:open="disableOpen" :ca="ca" @disabled="replace" />

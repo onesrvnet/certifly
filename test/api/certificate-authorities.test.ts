@@ -278,7 +278,7 @@ describe('certificate authorities', async () => {
 
       const imported = await admin.rpc('certificate_authorities.import', { id: ext.id, certificate: good, chain: rootPem })
       expect(imported.status).toBe(200)
-      expect(imported.body.data).toMatchObject({ status: 'active', pending_csr: null, chain_subjects: ['CN=OpenSSL Test Root'], crl: { crl_number: '1' } })
+      expect(imported.body.data).toMatchObject({ status: 'active', pending_csr: null, chain_subjects: ['CN=OpenSSL Test Root'], outside_root: { subject: 'CN=OpenSSL Test Root' }, crl: { crl_number: '1' } })
       expect(imported.body.data.versions).toHaveLength(1)
       expect((await admin.rpc('certificate_authorities.import', { id: ext.id, certificate: good, chain: rootPem })).body.error.code).toBe('certificate_already_installed')
 

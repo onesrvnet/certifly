@@ -645,8 +645,8 @@ export interface CaListRow {
   ca: CaRow
   /** Issuer of the active certificate; for an externally signed CA, the outside CA that signed it. */
   issuer_dn: string | null
-  /** Subjects of the imported chain, issuer first and root last; empty unless externally signed. */
-  chain_subjects: string[]
+  /** The imported chain, issuer first and root last; empty unless externally signed. */
+  chain: CertificateInfo[]
 }
 
 /**
@@ -669,7 +669,7 @@ export async function listCertificateAuthorities(ctx: Context, actor: Actor, inp
     kept.map(async (row) => ({
       ca: row.ca,
       issuer_dn: row.issuer_dn,
-      chain_subjects: row.ca.signing === 'external' && row.chain_pem ? await chainInfo(row.chain_pem).then((chain) => chain.map((c) => c.subject)) : [],
+      chain: row.ca.signing === 'external' && row.chain_pem ? await chainInfo(row.chain_pem) : [],
     })),
   )
   return { rows: data, next_cursor }
