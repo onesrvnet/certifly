@@ -747,7 +747,7 @@ func (m Model) sidebar(height int) string {
 		if k == 0 && u.hover == id {
 			k = 0.4
 		}
-		lines = append(lines, u.zones.mark(id, u.selectedRow(st.Render(name), sidebarWidth, k)))
+		lines = append(lines, u.zones.mark(id, u.selectedRow(t.Key.Render(strconv.Itoa(i+1))+" "+st.Render(name), sidebarWidth, k)))
 	}
 	if m.settings.newVersion != "" {
 		for len(lines) < height-3 {
@@ -776,9 +776,9 @@ func (m Model) tabs(width int) string {
 		} else if u.hover == id {
 			st = t.Row
 		}
-		from[i], wide[i] = float64(x), float64(len(name))
-		names.WriteString(u.zones.mark(id, st.Render(name)) + "   ")
-		x += len(name) + 3
+		from[i], wide[i] = float64(x), float64(len(name)+2)
+		names.WriteString(u.zones.mark(id, t.Key.Render(strconv.Itoa(i+1))+" "+st.Render(name)) + "   ")
+		x += len(name) + 5
 	}
 	at := m.tabAt.at(u.now)
 	i := min(int(at), len(tabNames)-1)

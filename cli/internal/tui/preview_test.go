@@ -134,6 +134,7 @@ func TestScreens(t *testing.T) {
 		} {
 			m = send(t, m, key(tab.key))
 			want(t, m, tab.texts...)
+			want(t, m, "1 Hosts", "2 Sessions", "3 Keys", "4 Settings")
 			for _, line := range strings.Split(frame(m), "\n") {
 				if ansiWidth(line) != size[0] {
 					t.Fatalf("%q is %d wide, not %d", line, ansiWidth(line), size[0])
