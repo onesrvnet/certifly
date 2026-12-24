@@ -992,6 +992,10 @@
       "locality": "Locality (L)",
       "key": "Key & validity",
       "algorithm": "Key algorithm",
+      "quantumSafe": "Quantum-safe (experimental)",
+      "quantumSafeTip": "Signs with ML-DSA-65, which a quantum computer cannot forge.",
+      "quantumSafeTitle": "Not all clients can verify these certificates",
+      "quantumSafeText": "Many browsers and devices do not support ML-DSA yet. Use this CA only for clients you have tested.",
       "validity": "Validity in days",
       "validityHint": "{years} years. Roots usually last 10 to 20 years, intermediates less.",
       "validityExternal": "The root that signs the CSR decides the validity.",
@@ -1179,7 +1183,8 @@
         "outside": "Outside certifly"
       }
     },
-    "recommended": "(recommended)"
+    "recommended": "(recommended)",
+    "quantumSafeNote": "(quantum-safe)"
   },
   "templates": {
     "description": "A template holds the rules a certificate is issued under: which CA signs it, which names it may carry, its usages and lifetime.",
@@ -1286,6 +1291,8 @@
       "allowedSubjectFields": "Fields requests may set",
       "defaultFor": "Default {field}",
       "keyAlgorithms": "Allowed key algorithms",
+      "experimental": "(experimental)",
+      "mlDsaHint": "Quantum-safe keys. Many clients cannot use such certificates yet.",
       "allowKeygen": "Let certifly generate keys",
       "allowKeygenHint": "Without this, requests must bring a CSR.",
       "defaultTtl": "Default lifetime (days)",
