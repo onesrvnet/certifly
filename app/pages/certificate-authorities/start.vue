@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { CircleCheckIcon, DownloadIcon, LandmarkIcon, NetworkIcon } from '@lucide/vue'
+import { CircleCheckIcon, DownloadIcon, LandmarkIcon, MonitorDownIcon, NetworkIcon } from '@lucide/vue'
 
-import type { QuickStartTemplate, RpcOutput } from '~/types/api'
+import type { CertificateAuthorityDetail, QuickStartTemplate, RpcOutput } from '~/types/api'
 
 /** The first CA in one step: a root, an issuing CA below it and templates for the given domains. */
 definePageMeta({ titleKey: 'quickStart.title', requires: ['instance', 'create_certificate_authority'] })
@@ -28,6 +28,14 @@ function toggle(id: QuickStartTemplate, on: boolean) {
 const submit = useAction(async () => {
   created.value = (await rpc('ca_quick_starts.create', { organization: organization.value.trim(), domains: domains.value, templates: templates.value })).data
 })
+
+const root = ref<CertificateAuthorityDetail | null>(null)
+const installOpen = ref(false)
+const install = useAction(async () => {
+  if (!created.value) return
+  root.value ??= (await rpc('certificate_authorities.get', { id: created.value.root.id })).data
+  installOpen.value = true
+})
 </script>
 
 <template>
@@ -41,10 +49,12 @@ const submit = useAction(async () => {
         </div>
         <div class="flex w-full flex-col gap-2">
           <Button as-child><a :href="`/api/pki/ca/${created.root.slug}.crt`" download><DownloadIcon />{{ t('quickStart.done.download') }}</a></Button>
+          <Button variant="outline" :loading="install.busy" @click="install()"><MonitorDownIcon />{{ t('cas.install.button') }}</Button>
           <Button variant="outline" as-child><NuxtLink to="/certificates/issue">{{ t('quickStart.done.issue') }}</NuxtLink></Button>
           <Button variant="ghost" as-child><NuxtLink to="/">{{ t('setup.done.dashboard') }}</NuxtLink></Button>
         </div>
       </CardContent>
+      <CaInstallRootDialog v-if="root" v-model:open="installOpen" :ca="root" />
     </Card>
 
     <Card v-else>

@@ -78,3 +78,6 @@ export function slugify(name: string): string {
 export function commonNameOf(dn: string): string {
   return /(?:^|,\s*)CN=((?:\\.|[^,])+)/.exec(dn)?.[1]?.replace(/\\(.)/g, '$1') ?? dn
 }
+
+/** Hex as certificate tools print it: `3f:a2` in capitals, or a dash when there is none. */
+export const colonHex = (hex: string | null) => hex?.toUpperCase().match(/.{1,2}/g)?.join(':') ?? '—'

@@ -50,7 +50,6 @@ const imported = computed(() => cert.value?.source === 'import')
 const can = (ability: string) => auth.can(cert.value?.id, ability)
 const fileName = computed(() => certificateFileName(cert.value?.common_name ?? cert.value?.sans[0]?.value))
 const date = (value: string) => d(new Date(value), { dateStyle: 'medium', timeStyle: 'short' })
-const colonHex = (hex: string | null) => hex?.toUpperCase().match(/.{1,2}/g)?.join(':') ?? '—'
 const keyLabel = computed(() => {
   const key = cert.value?.details.public_key
   return key ? (key.type === 'ec' ? `ECDSA ${key.key_algorithm.replace('ecdsa-p', 'P-')}` : `RSA ${key.bits}`) : (cert.value?.key_algorithm ?? '')

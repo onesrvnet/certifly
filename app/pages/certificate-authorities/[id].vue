@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { BanIcon, ChevronRightIcon, DownloadIcon, InfoIcon, OctagonXIcon, RefreshCwIcon, TriangleAlertIcon, UploadIcon } from '@lucide/vue'
+import { BanIcon, ChevronRightIcon, DownloadIcon, MonitorDownIcon, InfoIcon, OctagonXIcon, RefreshCwIcon, TriangleAlertIcon, UploadIcon } from '@lucide/vue'
 
 import type { CertificateAuthorityDetail } from '~/types/api'
 
@@ -30,6 +30,7 @@ function replace(next: CertificateAuthorityDetail) {
   ca.value = next
 }
 
+const installOpen = ref(false)
 const importOpen = ref(false)
 const renewOpen = ref(false)
 const disableOpen = ref(false)
@@ -43,9 +44,13 @@ const keyLabel = computed(() => {
   const key = cert.value?.public_key
   return key ? (key.type === 'ec' ? `ECDSA ${key.key_algorithm.replace('ecdsa-p', 'P-')}` : `RSA ${key.bits}`) : (ca.value?.key_algorithm ?? '')
 })
+/** Nobody should start trusting a root that is revoked or has run out. */
+const canInstall = computed(() => {
+  const root = ca.value && rootCertificateOf(ca.value)
+  return !!root && !ca.value?.revoked_at && !ca.value?.ancestors.some((entry) => entry.revoked_at) && new Date(root.not_after) > new Date()
+})
 /** CRLs of keys the CA no longer signs with; they stay while what those keys signed is valid. */
 const olderCrls = computed(() => ca.value?.crls.filter((crl) => !crl.active) ?? [])
-const colonHex = (hex: string | null) => hex?.toUpperCase().match(/.{1,2}/g)?.join(':') ?? '—'
 </script>
 
 <template>
@@ -102,6 +107,7 @@ const colonHex = (hex: string | null) => hex?.toUpperCase().match(/.{1,2}/g)?.jo
         <CardHeader>
           <CardTitle>{{ t('cas.detail.certificate') }}</CardTitle>
           <CardAction v-if="cert" class="flex flex-wrap gap-2">
+            <Button v-if="canInstall" variant="outline" size="sm" @click="installOpen = true"><MonitorDownIcon />{{ t('cas.install.button') }}</Button>
             <Button variant="outline" size="sm" @click="downloadText(`${ca.slug}.pem`, cert.pem)"><DownloadIcon />{{ t('cas.detail.downloadCertificate') }}</Button>
             <Button variant="outline" size="sm" @click="downloadText(`${ca.slug}-chain.pem`, fullChainPem)"><DownloadIcon />{{ t('cas.detail.downloadChain') }}</Button>
           </CardAction>
@@ -222,6 +228,7 @@ const colonHex = (hex: string | null) => hex?.toUpperCase().match(/.{1,2}/g)?.jo
       </Card>
     </div>
 
+    <CaInstallRootDialog v-model:open="installOpen" :ca="ca" />
     <CaImportDialog v-model:open="importOpen" :ca="ca" @imported="replace" />
     <CaRenewDialog v-model:open="renewOpen" :ca="ca" @renewed="replace" />
     <CaDisableDialog v-model:open="disableOpen" :ca="ca" @disabled="replace" />

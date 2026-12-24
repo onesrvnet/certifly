@@ -1022,6 +1022,15 @@
       "remove": "Remove {value}",
       "none": "None"
     },
+    "install": {
+      "button": "Install root",
+      "title": "Install {name}",
+      "systems": { "debian": "Debian, Ubuntu", "redhat": "RHEL, Fedora", "macos": "macOS", "windows": "Windows" },
+      "run": "Run on the device",
+      "runWindows": "Run in PowerShell as administrator",
+      "warning": "The device will trust every certificate issued under this root.",
+      "ownLists": "Firefox, Java, Node.js, Python and containers often use their own list and need the root there too."
+    },
     "detail": {
       "back": "Certificate authorities",
       "renew": "Renew",
