@@ -1,10 +1,12 @@
 package keys
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/onesrvnet/certifly/cli/internal/api"
 	"github.com/onesrvnet/certifly/cli/internal/config"
+	"github.com/onesrvnet/certifly/cli/internal/safetext"
 	"github.com/onesrvnet/certifly/cli/internal/session"
 	"github.com/onesrvnet/certifly/cli/internal/sshbin"
 )
@@ -22,6 +25,8 @@ import (
 var (
 	ErrRegistrationDenied  = errors.New("the YubiKey registration was denied in the browser")
 	ErrRegistrationExpired = errors.New("the YubiKey registration expired; start again")
+	ErrNoYubiKey           = errors.New("no YubiKey found; plug it in and try again")
+	ErrWrongPIN            = errors.New("the PIN was wrong too many times; try again")
 )
 
 // fidoCapable is sshbin.FIDOCapable; tests replace it.
@@ -38,6 +43,8 @@ type Registration struct {
 	// Path is where ssh-keygen writes the new key handle.
 	Path   string
 	Upload api.SecurityKeyUpload
+	// said is what ssh-keygen wrote to stderr, which holds the reason when it fails.
+	said *bytes.Buffer
 }
 
 // StartRegistration asks the server for a challenge and returns the ssh-keygen command that makes
@@ -65,14 +72,30 @@ func StartRegistration(ctx context.Context, client *api.Client) (*Registration, 
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, nil, err
 	}
-	r := &Registration{SecurityKeyEnrollment: start, Path: filepath.Join(dir, keyFileName+".new")}
+	r := &Registration{SecurityKeyEnrollment: start, Path: filepath.Join(dir, keyFileName+".new"), said: &bytes.Buffer{}}
 	r.Discard()
 	if err := config.WriteFileAtomic(r.Path+".challenge", challenge, 0o600); err != nil {
 		return nil, nil, err
 	}
 	cmd := sshbin.Command("ssh-keygen", "-t", "ed25519-sk", "-O", "application=ssh:certifly", "-O", "challenge="+r.Path+".challenge",
 		"-O", "write-attestation="+r.Path+".attestation", "-N", "", "-C", "certifly:sk", "-f", r.Path)
+	cmd.Stderr = io.MultiWriter(os.Stderr, r.said)
 	return r, cmd, nil
+}
+
+// KeygenError says why the ssh-keygen command failed, from what it wrote before it ended.
+func (r *Registration) KeygenError(err error) error {
+	lines := strings.Split(strings.TrimSpace(r.said.String()), "\n")
+	last := strings.TrimSpace(safetext.Clean(lines[len(lines)-1]))
+	switch {
+	case strings.Contains(last, "device not found"):
+		return ErrNoYubiKey
+	case strings.Contains(last, "Too many incorrect PINs"):
+		return ErrWrongPIN
+	case last == "":
+		return fmt.Errorf("ssh-keygen: %w", err)
+	}
+	return fmt.Errorf("ssh-keygen: %s", last)
 }
 
 // Submit uploads the new key and its attestation. An empty name lets the server use the

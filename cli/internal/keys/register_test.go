@@ -171,3 +171,23 @@ func TestRegistrationRefusesAPlainKey(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestKeygenErrorSaysWhatWentWrong(t *testing.T) {
+	_, client := registrationSetup(t)
+	for said, want := range map[string]string{
+		"Key enrollment failed: device not found":                              ErrNoYubiKey.Error(),
+		"PIN incorrect\nToo many incorrect PINs":                               ErrWrongPIN.Error(),
+		"You may need to touch it.\nKey enrollment failed: invalid format\r\n": "ssh-keygen: Key enrollment failed: invalid format",
+		"": "ssh-keygen: exit status 255",
+	} {
+		reg, cmd, err := StartRegistration(context.Background(), client)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd.Path, cmd.Args, cmd.Err = "/bin/sh", []string{"sh", "-c", `printf %s "$1" >&2; exit 255`, "sh", said}, nil
+		if got := reg.KeygenError(cmd.Run()).Error(); got != want {
+			t.Errorf("%q: got %q, want %q", said, got, want)
+		}
+		reg.Discard()
+	}
+}

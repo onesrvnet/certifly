@@ -105,7 +105,7 @@ func (r *registering) update(msg tea.Msg) tea.Cmd {
 		// ssh-keygen asks for the PIN and the touch in the terminal.
 		return tea.ExecProcess(msg.keygen, func(err error) tea.Msg {
 			if err != nil {
-				err = fmt.Errorf("ssh-keygen: %w", err)
+				err = msg.reg.KeygenError(err)
 			}
 			return regKeyMadeMsg{r, err}
 		})
