@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { LoaderIcon } from '@lucide/vue'
+import { useEventListener, useIntervalFn } from '@vueuse/core'
 import { toast } from 'vue-sonner'
 
 import type { SshHostGroup, SshJoinToken } from '~/types/api'
@@ -13,6 +14,7 @@ const props = defineProps<{ hostGroups: SshHostGroup[] }>()
 const emit = defineEmits<{ joined: []; cancel: [] }>()
 const { t } = useI18n()
 const rpc = useRpc()
+const errorMessage = useErrorMessage()
 
 const token = ref<SshJoinToken | null>(null)
 const command = ref('')
@@ -25,27 +27,37 @@ const create = useAction(async () => {
 })
 
 const POLL_MS = 3_000
-let timer: ReturnType<typeof setTimeout> | undefined
-let closed = false
+const waitError = ref('')
+let done = false
+/** Asks once whether a host has joined. Checks may overlap; the first good answer counts. */
 async function check() {
-  if (closed || !token.value) return
+  if (done || !token.value) return
   try {
     const { data } = await rpc('ssh_join_tokens.get', { id: token.value.id })
-    if (closed) return
-    if (data.host) {
-      toast.success(t('sshHosts.dialog.added', { name: data.host.name }))
-      emit('joined')
-      return
-    }
-  } catch {
-    // Asked again in a moment.
+    if (done) return
+    waitError.value = ''
+    if (!data.host) return
+    done = true
+    toast.success(t('sshHosts.dialog.added', { name: data.host.name }))
+    emit('joined')
+  } catch (error) {
+    // The server or the network may be back for the next check; a refusal stays one.
+    if (error instanceof RpcError && error.status >= 400 && error.status < 500) waitError.value = errorMessage(error)
   }
-  if (!closed) timer = setTimeout(check, POLL_MS)
 }
-watch(token, () => (timer = setTimeout(check, POLL_MS)))
+// An interval, so a request that never ends does not stop the checks.
+const { pause, resume } = useIntervalFn(check, POLL_MS, { immediate: false })
+watch(token, () => resume())
+// Browsers slow down timers of a tab in the background, where it is while the command runs.
+onMounted(() => {
+  useEventListener(document, 'visibilitychange', () => {
+    if (document.visibilityState === 'visible') void check()
+  })
+  useEventListener(window, 'focus', () => void check())
+})
 onBeforeUnmount(() => {
-  closed = true
-  clearTimeout(timer)
+  done = true
+  pause()
 })
 </script>
 
@@ -71,7 +83,8 @@ onBeforeUnmount(() => {
           <MetaChip :label="t('sshHosts.command.use')">{{ t('sshHosts.command.once') }}</MetaChip>
           <InfoTip :text="t('sshHosts.command.tip')" />
         </div>
-        <div class="flex items-center gap-2 text-sm text-muted-foreground" role="status"><LoaderIcon class="size-4 animate-spin" />{{ t('sshHosts.command.waiting') }}</div>
+        <p v-if="waitError" class="text-sm text-destructive" role="alert">{{ waitError }}</p>
+        <div v-else class="flex items-center gap-2 text-sm text-muted-foreground" role="status"><LoaderIcon class="size-4 animate-spin" />{{ t('sshHosts.command.waiting') }}</div>
       </template>
     </FieldGroup>
     <DialogFooter>

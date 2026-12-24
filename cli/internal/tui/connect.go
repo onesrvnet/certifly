@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -158,20 +160,52 @@ func (m *connectModel) event(e connect.Event) tea.Cmd {
 // shell hands the terminal to ssh on the finished connection.
 func (m *connectModel) shell() tea.Cmd {
 	c, to, started := m.conn, m.to, time.Now()
-	return tea.ExecProcess(c.Shell(), func(err error) tea.Msg {
+	return tea.Exec(&cleanShell{c.Shell(), m.ui.height}, func(err error) tea.Msg {
 		c.Close()
 		return shellMsg{c, to, started, err}
 	})
 }
 
 // direct runs ssh the ordinary way, where it cannot share a connection.
-func direct(target connect.Target, to connectTarget) tea.Cmd {
+func direct(u *ui, target connect.Target, to connectTarget) tea.Cmd {
 	cmd, err := target.Direct()
 	if err != nil {
 		return func() tea.Msg { return shellMsg{to: to, err: err} }
 	}
 	started := time.Now()
-	return tea.ExecProcess(cmd, func(err error) tea.Msg { return shellMsg{nil, to, started, err} })
+	return tea.Exec(&cleanShell{cmd, u.height}, func(err error) tea.Msg { return shellMsg{nil, to, started, err} })
+}
+
+// cleanShell starts a program on an empty screen. What was there before the TUI, or is left of an
+// earlier session, moves up into the scrollback.
+type cleanShell struct {
+	*exec.Cmd
+	height int
+}
+
+func (c *cleanShell) SetStdin(r io.Reader) {
+	if c.Stdin == nil {
+		c.Stdin = r
+	}
+}
+
+func (c *cleanShell) SetStdout(w io.Writer) {
+	if c.Stdout == nil {
+		c.Stdout = w
+	}
+}
+
+func (c *cleanShell) SetStderr(w io.Writer) {
+	if c.Stderr == nil {
+		c.Stderr = w
+	}
+}
+
+func (c *cleanShell) Run() error {
+	if c.Stdout != nil {
+		_, _ = io.WriteString(c.Stdout, "\x1b[999;1H"+strings.Repeat("\n", max(c.height, 1))+"\x1b[H")
+	}
+	return c.Cmd.Run()
 }
 
 func (m *connectModel) press(key tea.KeyPressMsg) tea.Cmd {

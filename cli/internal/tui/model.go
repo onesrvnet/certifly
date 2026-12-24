@@ -200,7 +200,7 @@ func (m *Model) connect(to connectTarget) tea.Cmd {
 	}
 	if way.err == nil && !connect.Supported() {
 		way.close()
-		return direct(way.target, to)
+		return direct(m.ui, way.target, to)
 	}
 	m.way = way
 	return cmd
