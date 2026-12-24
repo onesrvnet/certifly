@@ -1898,7 +1898,6 @@
     "tabs": {
       "access": "Access",
       "hosts": "Hosts",
-      "tokens": "Join tokens",
       "settings": "Settings"
     },
     "new": {
@@ -1972,39 +1971,6 @@
       "saved": "Rule saved"
     }
   },
-  "sshJoinTokens": {
-    "new": "New join token",
-    "empty": "No join tokens yet.",
-    "unnamed": "Unnamed token",
-    "ending": "ends in {last4}",
-    "expires": "Expires",
-    "usedBy": "Used by",
-    "createdBy": "Created by",
-    "state": {
-      "open": "Unused",
-      "used": "Used",
-      "expired": "Expired"
-    },
-    "label": "Label",
-    "labelPlaceholder": "web-rollout",
-    "valid": "Valid for",
-    "validTip": "One host can join with the token within this time, at most 7 days.",
-    "create": "Create token",
-    "delete": "Delete",
-    "deleted": "Join token deleted",
-    "deleteTitle": "Delete {name}?",
-    "deleteText": "No host can join with it any more. Hosts that joined with it keep working.",
-    "created": {
-      "title": "Join token",
-      "titleNamed": "Join token {label}",
-      "token": "Token",
-      "command": "Run on the host",
-      "valid": "Valid",
-      "use": "Use",
-      "singleUse": "single use",
-      "hostGroup": "Host group"
-    }
-  },
   "sshHosts": {
     "add": "Add host",
     "searchPlaceholder": "Search hosts",
@@ -2071,7 +2037,10 @@
       "label": "Run on the host",
       "tip": "It sets up sshd and registers the host with its full host name and keys. If something is wrong, it changes nothing. Add --name web-01.prod.corp to register another name.",
       "waiting": "Waiting for the host",
-      "create": "Create command"
+      "create": "Create command",
+      "valid": "Valid",
+      "use": "Use",
+      "once": "single use"
     }
   },
   "groups": {

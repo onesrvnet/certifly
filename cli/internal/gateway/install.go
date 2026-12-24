@@ -16,9 +16,11 @@ import (
 var unit []byte
 
 const (
-	binaryPath = "/usr/local/bin/certifly-gateway"
-	envPath    = "/etc/certifly-gateway.env"
-	unitPath   = "/etc/systemd/system/certifly-gateway.service"
+	binaryPath = "/opt/certifly-gateway/certifly-gateway"
+	// Where earlier versions put the program.
+	oldBinaryPath = "/usr/local/bin/certifly-gateway"
+	envPath       = "/etc/certifly-gateway.env"
+	unitPath      = "/etc/systemd/system/certifly-gateway.service"
 )
 
 // Install sets the gateway up as a systemd service on this machine and starts it.
@@ -44,6 +46,11 @@ func Install(server, token, listen string, out io.Writer) error {
 		return err
 	}
 	if self != binaryPath {
+		dir := filepath.Dir(binaryPath)
+		// The service runs as a user of its own and has to get in, whatever the umask.
+		if err := errors.Join(os.MkdirAll(dir, 0o755), os.Chmod(dir, 0o755)); err != nil {
+			return err
+		}
 		program, err := os.ReadFile(self)
 		if err != nil {
 			return err
@@ -66,6 +73,8 @@ func Install(server, token, listen string, out io.Writer) error {
 			return fmt.Errorf("systemctl %s: %w", strings.Join(args, " "), err)
 		}
 	}
+	// The service runs from the new place now. Without the old program, nobody starts it by mistake.
+	_ = os.Remove(oldBinaryPath)
 	fmt.Fprintln(out, "The gateway is installed. Follow its log with: journalctl -fu certifly-gateway")
 	return nil
 }

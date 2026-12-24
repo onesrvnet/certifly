@@ -14,7 +14,6 @@ const rpc = useRpc()
 const { data: keys, refresh } = await useAsyncData('ssh-ca-keys', async () => (await rpc('ssh_cas.list')).data, { default: () => [] as SshCa[] })
 const current = computed(() => keys.value.find((key) => key.role === 'current'))
 const other = computed(() => keys.value.find((key) => key.role !== 'current'))
-defineExpose({ refresh })
 
 const origin = useRequestURL().origin
 const hostCommand = computed(() => `sudo curl -fsSL ${origin}/api/pki/ssh/ca.pub -o ${SSH_CA_FILE}`)

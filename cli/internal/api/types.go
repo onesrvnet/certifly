@@ -112,12 +112,11 @@ type HostGroupRef struct {
 }
 
 type ReachableHost struct {
-	ID         string       `json:"id"`
-	Name       string       `json:"name"`
-	Hostnames  []string     `json:"hostnames"`
-	HostGroup  HostGroupRef `json:"host_group"`
-	Logins     []string     `json:"logins"`
-	LastSeenAt *time.Time   `json:"last_seen_at"`
+	ID        string       `json:"id"`
+	Name      string       `json:"name"`
+	Hostnames []string     `json:"hostnames"`
+	HostGroup HostGroupRef `json:"host_group"`
+	Logins    []string     `json:"logins"`
 }
 
 // SecurityKeyEnrollment is a started security key registration: the challenge for ssh-keygen and

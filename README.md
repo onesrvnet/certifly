@@ -243,14 +243,18 @@ session and connects them to the host. It is one program, `certifly-gateway`, an
 different server than certifly, such as your jump host. It needs to reach certifly over HTTPS and your
 hosts over SSH; certifly never connects to it.
 
-Add the gateway in certifly under SSH, Gateways, which shows its setup token once. Download
-`certifly-gateway` from the release and run on its server:
+Add the gateway in certifly under SSH, Gateways. It gives you one command to run on the gateway's server,
+which needs Linux with systemd:
 
 ```sh
-sudo ./certifly-gateway install --server https://certifly.example.com <setup token>
+curl -fsSL https://certifly.example.com/api/pki/ssh/gateway.sh | sudo sh -s -- <setup token>
 ```
 
-It listens on port 2222, so the server's own SSH access stays as it is. Its keys are in
+Without curl, start it with `wget -qO- https://…` instead. The script downloads the latest `certifly-gateway`
+from the GitHub release, checks its checksum and installs it in `/opt/certifly-gateway` as a service. To update it, run the command
+again with a new setup token.
+
+It listens on port 2222 (add `--listen :<port>` for another), so the server's own SSH access stays as it is. Its keys are in
 `/var/lib/certifly-gateway`. The image `ghcr.io/onesrvnet/certifly-gateway` does the same with
 `CERTIFLY_SERVER` and `CERTIFLY_SETUP_TOKEN` set and a volume at that path.
 

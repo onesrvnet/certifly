@@ -158,10 +158,6 @@ func (c *certifly) hosts(ctx context.Context, key ssh.PublicKey, source string) 
 		Data []api.ReachableHost `json:"data"`
 	}
 	err := c.call(ctx, "ssh_gateway_hosts.list", map[string]string{"public_key": keyLine(key), "source_ip": source}, &out)
-	for i := range out.Data {
-		// That a host was seen by its old agent says nothing about the way through the gateway.
-		out.Data[i].LastSeenAt = nil
-	}
 	return out.Data, err
 }
 

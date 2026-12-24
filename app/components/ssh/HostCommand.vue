@@ -20,7 +20,7 @@ const patterns = computed(() => props.hostGroups.find((g) => g.id === hostGroupI
 
 const create = useAction(async () => {
   const { data } = await rpc('ssh_join_tokens.create', { host_group_id: hostGroupId.value })
-  command.value = sshJoinCommand(window.location.origin, data.token ?? '')
+  command.value = sshJoinCommand(window.location.origin, data.token)
   token.value = data
 })
 
@@ -30,11 +30,10 @@ let closed = false
 async function check() {
   if (closed || !token.value) return
   try {
-    const { data } = await rpc('ssh_join_tokens.list', { host_group_id: token.value.host_group.id, status: 'used', limit: 200 })
-    const used = data.find((row) => row.id === token.value?.id)
+    const { data } = await rpc('ssh_join_tokens.get', { id: token.value.id })
     if (closed) return
-    if (used) {
-      toast.success(t('sshHosts.dialog.added', { name: used.host?.name ?? '' }))
+    if (data.host) {
+      toast.success(t('sshHosts.dialog.added', { name: data.host.name }))
       emit('joined')
       return
     }
@@ -68,8 +67,8 @@ onBeforeUnmount(() => {
       <template v-if="token">
         <CaCopyField :label="t('sshHosts.command.label')" :value="command" />
         <div class="flex flex-wrap items-center gap-2">
-          <MetaChip :label="t('sshJoinTokens.created.valid')">{{ durationLabel(Math.max(0, secondsUntil(token.expires_at)), t) }}</MetaChip>
-          <MetaChip :label="t('sshJoinTokens.created.use')">{{ t('sshJoinTokens.created.singleUse') }}</MetaChip>
+          <MetaChip :label="t('sshHosts.command.valid')">{{ durationLabel(Math.max(0, secondsUntil(token.expires_at)), t) }}</MetaChip>
+          <MetaChip :label="t('sshHosts.command.use')">{{ t('sshHosts.command.once') }}</MetaChip>
           <InfoTip :text="t('sshHosts.command.tip')" />
         </div>
         <div class="flex items-center gap-2 text-sm text-muted-foreground" role="status"><LoaderIcon class="size-4 animate-spin" />{{ t('sshHosts.command.waiting') }}</div>

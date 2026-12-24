@@ -199,12 +199,8 @@ export const sshAccessPolicy = new PolicySet<Actor, undefined, 'read' | 'manage'
   manage: canRunCaLifecycle,
 })
 
-/** Join tokens enrol hosts into the SSH trust. Admins in an interactive session create and list them. */
-export const sshJoinTokenPolicy = new PolicySet<Actor, undefined, 'read' | 'create' | 'delete'>({
-  read: canRunCaLifecycle,
-  create: canRunCaLifecycle,
-  delete: canRunCaLifecycle,
-})
+/** Join tokens enrol hosts into the SSH trust. Only admins in an interactive session make them. */
+export const sshJoinTokenPolicy = new PolicySet<Actor, undefined, 'create'>({ create: canRunCaLifecycle })
 
 /** The registry of SSH hosts: operators and admins, also with API keys. */
 export const sshHostPolicy = new PolicySet<Actor, undefined, 'read' | 'manage'>({

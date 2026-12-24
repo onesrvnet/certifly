@@ -1,6 +1,6 @@
 import { schema, type Transaction } from '@certifly/db'
 import { isValidDnsName, parseIp } from '@certifly/pki'
-import { and, eq, gt, ilike, isNull, ne, or, sql } from 'drizzle-orm'
+import { and, eq, ilike, ne, or, sql } from 'drizzle-orm'
 import { eventFor, recordEvent, withTransaction } from './audit'
 import { assertStepUp } from './auth/sessions'
 import type { Context } from './context'
@@ -17,8 +17,7 @@ export type SshHostRow = typeof schema.sshHosts.$inferSelect
 export type SshJoinTokenRow = typeof schema.sshJoinTokens.$inferSelect
 
 export const JOIN_TOKEN_PREFIX = 'cfj_'
-export const JOIN_TOKEN_DEFAULT_TTL_SECONDS = 24 * 3600
-export const JOIN_TOKEN_MAX_TTL_SECONDS = 7 * 24 * 3600
+const JOIN_TOKEN_TTL_MS = 24 * 3600 * 1000
 const MAX_HOSTNAMES = 20
 const MAX_HOST_KEYS = 10
 const MAX_SYSTEM_ACCOUNTS = 500
@@ -94,78 +93,35 @@ function nameTaken(error: unknown): never {
 // ---------------------------------------------------------------------------------------------
 // Join tokens
 
-export interface CreateJoinTokenInput {
-  host_group_id: string
-  label?: string
-  ttl_seconds?: number
-}
-
-/** A new single-use token for enrolling a host into a host group. Returned once; only its hash is kept. */
-export async function createJoinToken(ctx: Context, actor: Actor, input: CreateJoinTokenInput): Promise<{ row: SshJoinTokenRow; token: string }> {
+/**
+ * A new single-use token with which one host can join a host group within a day. Returned once;
+ * only its hash is kept.
+ */
+export async function createJoinToken(ctx: Context, actor: Actor, host_group_id: string): Promise<{ row: SshJoinTokenRow; token: string }> {
   authorize(sshJoinTokenPolicy, actor, 'create', undefined)
   assertStepUp(actor)
-  const ttl = input.ttl_seconds ?? JOIN_TOKEN_DEFAULT_TTL_SECONDS
-  if (!Number.isInteger(ttl) || ttl < 60 || ttl > JOIN_TOKEN_MAX_TTL_SECONDS) throw new ValidationError(`ttl_seconds must be from 60 to ${JOIN_TOKEN_MAX_TTL_SECONDS}`, 'invalid_ttl')
-  const label = String(input.label ?? '').trim().slice(0, 100)
   const token = `${JOIN_TOKEN_PREFIX}${randomToken(30)}`
   return withTransaction(ctx, async (tx) => {
-    await loadSshHostGroup(tx, input.host_group_id)
+    await loadSshHostGroup(tx, host_group_id)
     const [row] = await tx
       .insert(schema.sshJoinTokens)
-      .values({ host_group_id: input.host_group_id, label, token_hash: sha256(token), last4: token.slice(-4), expires_at: new Date(Date.now() + ttl * 1000), created_by_user_id: actor.id })
+      .values({ host_group_id, token_hash: sha256(token), expires_at: new Date(Date.now() + JOIN_TOKEN_TTL_MS), created_by_user_id: actor.id })
       .returning()
-    await recordEvent(ctx, eventFor(actor, 'ssh_join_tokens.create', { type: 'ssh_join_token', id: row!.id }, { host_group_id: input.host_group_id, label, expires_at: row!.expires_at.toISOString() }), tx)
+    await recordEvent(ctx, eventFor(actor, 'ssh_join_tokens.create', { type: 'ssh_join_token', id: row!.id }, { host_group_id, expires_at: row!.expires_at.toISOString() }), tx)
     return { row: row!, token }
   })
 }
 
-export type SshJoinTokenListRow = SshJoinTokenRow & { host_group: { id: string; slug: string; name: string }; host: { id: string; name: string } | null; created_by: { id: string; name: string } | null }
-
-export async function listJoinTokens(ctx: Context, actor: Actor, input: CursorInput & { host_group_id?: string; status?: 'open' | 'used' | 'expired' }) {
-  authorize(sshJoinTokenPolicy, actor, 'read', undefined)
-  const t = schema.sshJoinTokens
-  const now = new Date()
-  const page = keyset(
-    [
-      { expr: t.created_at, type: 'timestamptz', direction: 'desc' },
-      { expr: t.id, type: 'uuid', direction: 'desc' },
-    ],
-    input,
-  )
-  const rows = await ctx.db
-    .select({
-      cursor_keys: page.keys,
-      token: t,
-      host_group: { id: schema.sshHostGroups.id, slug: schema.sshHostGroups.slug, name: schema.sshHostGroups.name },
-      host: { id: schema.sshHosts.id, name: schema.sshHosts.name },
-      created_by: { id: schema.users.id, name: schema.users.name },
-    })
-    .from(t)
-    .innerJoin(schema.sshHostGroups, eq(schema.sshHostGroups.id, t.host_group_id))
-    .leftJoin(schema.sshHosts, eq(schema.sshHosts.id, t.host_id))
-    .leftJoin(schema.users, eq(schema.users.id, t.created_by_user_id))
-    .where(
-      and(
-        input.host_group_id ? eq(t.host_group_id, input.host_group_id) : undefined,
-        input.status === 'used' ? sql`${t.used_at} is not null` : undefined,
-        input.status === 'open' ? and(isNull(t.used_at), gt(t.expires_at, now)) : undefined,
-        input.status === 'expired' ? and(isNull(t.used_at), sql`${t.expires_at} <= ${now.toISOString()}::timestamptz`) : undefined,
-        page.where,
-      ),
-    )
-    .orderBy(...page.orderBy)
-    .limit(page.limit)
-  const result = paged(rows, input.limit)
-  return { rows: result.rows.map((r): SshJoinTokenListRow => ({ ...r.token, host_group: r.host_group, host: r.host?.id ? r.host : null, created_by: r.created_by?.id ? r.created_by : null })), next_cursor: result.next_cursor }
-}
-
-export async function deleteJoinToken(ctx: Context, actor: Actor, id: string): Promise<void> {
-  authorize(sshJoinTokenPolicy, actor, 'delete', undefined)
-  await withTransaction(ctx, async (tx) => {
-    const [row] = await tx.delete(schema.sshJoinTokens).where(eq(schema.sshJoinTokens.id, id)).returning()
-    if (!row) throw new NotFoundError('Join token not found')
-    await recordEvent(ctx, eventFor(actor, 'ssh_join_tokens.delete', { type: 'ssh_join_token', id }, { host_group_id: row.host_group_id, used: row.used_at !== null }), tx)
-  })
+/** The host that joined with a token, null while none has. Lets the page that made the token wait for it. */
+export async function joinTokenHost(ctx: Context, actor: Actor, id: string): Promise<{ id: string; name: string } | null> {
+  authorize(sshJoinTokenPolicy, actor, 'create', undefined)
+  const [row] = await ctx.db
+    .select({ id: schema.sshHosts.id, name: schema.sshHosts.name })
+    .from(schema.sshJoinTokens)
+    .leftJoin(schema.sshHosts, eq(schema.sshHosts.id, schema.sshJoinTokens.host_id))
+    .where(eq(schema.sshJoinTokens.id, id))
+  if (!row) throw new NotFoundError('Join token not found')
+  return row.id && row.name ? { id: row.id, name: row.name } : null
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -323,7 +279,10 @@ export async function deleteSshHost(ctx: Context, actor: Actor, id: string): Pro
   })
 }
 
-export type SshHostListRow = SshHostRow & { host_group: { id: string; slug: string; name: string } }
+export type SshHostListRow = SshHostRow & { host_group: { id: string; slug: string; name: string }; last_session_at: Date | null }
+
+/** When a session was last opened on the host. */
+const lastSessionAt = sql<Date | null>`(select max(${schema.sshSessions.started_at}) from ${schema.sshSessions} where ${schema.sshSessions.host_id} = ${schema.sshHosts.id})`.mapWith(schema.sshSessions.started_at)
 
 export async function listSshHosts(ctx: Context, actor: Actor, input: CursorInput & { host_group_id?: string; query?: string }) {
   authorize(sshHostPolicy, actor, 'read', undefined)
@@ -331,24 +290,24 @@ export async function listSshHosts(ctx: Context, actor: Actor, input: CursorInpu
   const page = keyset(byName(h.name, h.id), input)
   const pattern = input.query?.trim() ? `%${input.query.trim().replace(/[\\%_]/g, '\\$&')}%` : null
   const rows = await ctx.db
-    .select({ cursor_keys: page.keys, host: h, host_group: { id: schema.sshHostGroups.id, slug: schema.sshHostGroups.slug, name: schema.sshHostGroups.name } })
+    .select({ cursor_keys: page.keys, host: h, last_session_at: lastSessionAt, host_group: { id: schema.sshHostGroups.id, slug: schema.sshHostGroups.slug, name: schema.sshHostGroups.name } })
     .from(h)
     .innerJoin(schema.sshHostGroups, eq(schema.sshHostGroups.id, h.host_group_id))
     .where(and(input.host_group_id ? eq(h.host_group_id, input.host_group_id) : undefined, pattern ? or(ilike(h.name, pattern), sql`array_to_string(${h.hostnames}, ' ') ilike ${pattern}`) : undefined, page.where))
     .orderBy(...page.orderBy)
     .limit(page.limit)
   const result = paged(rows, input.limit)
-  return { rows: result.rows.map((r): SshHostListRow => ({ ...r.host, host_group: r.host_group })), next_cursor: result.next_cursor }
+  return { rows: result.rows.map((r): SshHostListRow => ({ ...r.host, host_group: r.host_group, last_session_at: r.last_session_at })), next_cursor: result.next_cursor }
 }
 
 export async function getSshHost(ctx: Context, actor: Actor, id: string): Promise<SshHostListRow> {
   authorize(sshHostPolicy, actor, 'read', undefined)
   const [row] = await ctx.db
-    .select({ host: schema.sshHosts, host_group: { id: schema.sshHostGroups.id, slug: schema.sshHostGroups.slug, name: schema.sshHostGroups.name } })
+    .select({ host: schema.sshHosts, last_session_at: lastSessionAt, host_group: { id: schema.sshHostGroups.id, slug: schema.sshHostGroups.slug, name: schema.sshHostGroups.name } })
     .from(schema.sshHosts)
     .innerJoin(schema.sshHostGroups, eq(schema.sshHostGroups.id, schema.sshHosts.host_group_id))
     .where(eq(schema.sshHosts.id, id))
   if (!row) throw new NotFoundError('Host not found')
-  return { ...row.host, host_group: row.host_group }
+  return { ...row.host, host_group: row.host_group, last_session_at: row.last_session_at }
 }
 

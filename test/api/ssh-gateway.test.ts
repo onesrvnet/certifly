@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { setup } from '@nuxt/test-utils/e2e'
+import { setup, url } from '@nuxt/test-utils/e2e'
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { addUser, ageSessions, Client, coreContext, query, resetState, serverOptions, setupAdmin, userId } from '../helpers'
 import { hasSshKeygen, sshWorkdir } from '../support/ssh'
@@ -151,6 +151,12 @@ describe.skipIf(!hasSshKeygen)('ssh gateways and their sessions', async () => {
     expect((await admin.rpc('ssh_gateways.delete', { id: gateway.id })).body.error.code).toBe('reauth_required')
   })
 
+  it('hands out the script that installs a gateway, without a sign-in', async () => {
+    const answer = await fetch(url('/api/pki/ssh/gateway.sh'))
+    expect([answer.status, answer.headers.get('content-type')]).toEqual([200, 'text/x-shellscript; charset=utf-8'])
+    expect(await answer.text()).toContain(`server='${process.env.URL}'`)
+  })
+
   it('opens a session after approval in the browser, with a certificate for that login only', async () => {
     const w = await world()
     expect((await w.gw('ssh_gateway_sessions.identify', { public_key: w.key.pub })).body.data).toMatchObject({ user: { id: w.devId }, security_key: false })
@@ -186,6 +192,8 @@ describe.skipIf(!hasSshKeygen)('ssh gateways and their sessions', async () => {
 
     expect((await w.gw('ssh_gateway_sessions.end', { session_id: id, reason: 'closed' })).status).toBe(200)
     expect((await w.dev.rpc('ssh_sessions.get', { id })).body.data).toMatchObject({ status: 'ended', end_reason: 'closed', recorded: true })
+    const [host] = (await w.admin.rpc('ssh_hosts.list')).body.data
+    expect(host.last_session_at).toBe((await w.dev.rpc('ssh_sessions.get', { id })).body.data.started_at)
     const events = (await query()`select name from events where subject_id = ${id} order by created_at`).map((e) => e.name)
     expect(events).toEqual(['ssh_sessions.approve', 'ssh_sessions.connect', 'ssh_sessions.end'])
   })

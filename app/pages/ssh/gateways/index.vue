@@ -47,13 +47,12 @@ function openDialog(gateway: SshGateway | null) {
   dialogOpen.value = true
 }
 
-const caKeys = useTemplateRef('caKeys')
 const secret = ref<OnceSecret | null>(null)
 function showToken(gateway: SshGateway, token: string) {
   secret.value = {
     title: t('sshGateways.setup.title', { name: gateway.name }),
     fields: [{ label: t('sshGateways.setup.token'), value: token }],
-    example: { label: t('sshGateways.setup.command'), value: `sudo ./certifly-gateway install --server ${window.location.origin} ${token}` },
+    example: { label: t('sshGateways.setup.command'), value: sshGatewayCommand(window.location.origin, token) },
     facts: [
       { label: t('sshGateways.setup.valid'), value: durationLabel(24 * 3600, t) },
       { label: t('sshGateways.setup.use'), value: t('sshGateways.setup.once') },
@@ -61,7 +60,7 @@ function showToken(gateway: SshGateway, token: string) {
   }
   void refresh()
   // The first gateway comes with the first CA key.
-  void caKeys.value?.refresh()
+  void refreshNuxtData('ssh-ca-keys')
 }
 const newToken = useAction(async (gateway: SshGateway) => {
   const { data } = await rpc('ssh_gateways.regenerate_setup_token', { id: gateway.id })
@@ -122,7 +121,7 @@ const remove = useAction(async () => {
       </CardContent>
     </Card>
 
-    <SshCaKeys ref="caKeys" />
+    <SshCaKeys />
 
     <SshGatewayDialog v-model:open="dialogOpen" :gateway="editing" @saved="refresh()" @created="showToken" />
     <OnceSecretDialog v-model="secret" />

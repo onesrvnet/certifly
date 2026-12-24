@@ -164,7 +164,6 @@ export function presentInstance(actor: Actor) {
       manage_ssh_gateways: sshGatewayPolicy.can(actor, 'manage', undefined),
       read_all_ssh_sessions: sshSessionPolicy.can(actor, 'read', { user_id: null }),
       read_ssh_recordings: sshRecordingPolicy.can(actor, 'read', undefined),
-      read_ssh_join_tokens: sshJoinTokenPolicy.can(actor, 'read', undefined),
       create_ssh_join_token: sshJoinTokenPolicy.can(actor, 'create', undefined),
     },
   }

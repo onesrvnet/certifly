@@ -1,7 +1,7 @@
 import type { schema } from '@certifly/db'
 import type { CliLoginRow, CliSessionRow } from './cli-auth'
 import type { GroupRow } from './groups'
-import { sshSessionPolicy, sshGatewayPolicy, sshRecordingPolicy, sshUserKeyPolicy, type Actor, sshAccessPolicy, sshCaPolicy, sshHostGroupPolicy, sshHostPolicy, sshJoinTokenPolicy, sshSecurityKeyPolicy } from './policies'
+import { sshSessionPolicy, sshGatewayPolicy, sshRecordingPolicy, sshUserKeyPolicy, type Actor, sshAccessPolicy, sshCaPolicy, sshHostGroupPolicy, sshHostPolicy, sshSecurityKeyPolicy } from './policies'
 import type { HostGroupAccess, SshAccessRuleListRow } from './ssh-access'
 import type { SshCaListRow } from './ssh-cas'
 import type { SshHostGroupListRow } from './ssh-host-groups'
@@ -11,7 +11,7 @@ import type { SshRecordingRow } from './ssh-recordings'
 import type { SshKeyOwner, SshUserKeyRow } from './ssh-user-keys'
 import { sshSessionApprovalUrl, SSH_SESSION_POLL_SECONDS, type SshSessionListRow, type SshSessionRow, type SshSessionTarget } from './ssh-sessions'
 import type { Context } from './context'
-import type { SshHostListRow, SshJoinTokenListRow, SshJoinTokenRow } from './ssh-hosts'
+import type { SshHostListRow } from './ssh-hosts'
 
 type UserRow = typeof schema.users.$inferSelect
 const iso = (date: Date | null) => date?.toISOString() ?? null
@@ -98,27 +98,10 @@ export function presentSshHost(actor: Actor, host: SshHostListRow) {
     port: host.port,
     record_sessions: host.record_sessions,
     public_keys: host.public_keys,
-    last_seen_at: iso(host.last_seen_at),
+    last_session_at: iso(host.last_session_at),
     system_accounts: host.system_accounts,
     created_at: host.created_at.toISOString(),
     permissions: sshHostPolicy.abilities(actor, undefined),
-  }
-}
-
-export function presentJoinToken(actor: Actor, token: SshJoinTokenListRow | (SshJoinTokenRow & { host_group?: SshJoinTokenListRow['host_group']; host?: SshJoinTokenListRow['host'] }), secret?: string) {
-  return {
-    id: token.id,
-    label: token.label,
-    last4: token.last4,
-    host_group: token.host_group ?? { id: token.host_group_id },
-    host: token.host ?? null,
-    created_by: ('created_by' in token ? token.created_by : null) ?? null,
-    expires_at: token.expires_at.toISOString(),
-    used_at: iso(token.used_at),
-    created_at: token.created_at.toISOString(),
-    /** Only in the answer that creates the token. */
-    ...(secret ? { token: secret } : {}),
-    permissions: sshJoinTokenPolicy.abilities(actor, undefined),
   }
 }
 
@@ -147,7 +130,6 @@ export function presentReachableHost(row: { host: typeof schema.sshHosts.$inferS
     hostnames: row.host.hostnames,
     host_group: { id: row.host_group.id, slug: row.host_group.slug, name: row.host_group.name },
     logins: row.logins,
-    last_seen_at: iso(row.host.last_seen_at),
   }
 }
 

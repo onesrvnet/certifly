@@ -369,7 +369,7 @@ describe('ssh access, hosts, keys and the CA', async () => {
   describe('hosts', () => {
     async function join(w: World, hostnames = ['web1.prod.corp']) {
       const hostKey = work.keygen(`host-${randomBytes(3).toString('hex')}`)
-      const token = (await w.admin.rpc('ssh_join_tokens.create', { host_group_id: w.hostGroup.id, label: 'web1' })).body.data
+      const token = (await w.admin.rpc('ssh_join_tokens.create', { host_group_id: w.hostGroup.id })).body.data
       const anon = new Client()
       const joined = await anon.rpc('ssh_hosts.join', { token: token.token, hostnames, public_keys: [hostKey.pub] })
       return { anon, hostKey, token, joined }
@@ -385,15 +385,18 @@ describe('ssh access, hosts, keys and the CA', async () => {
       const repeated = await anon.rpc('ssh_hosts.join', { token: token.token, hostnames: ['web1.prod.corp'], public_keys: [hostKey.pub] })
       expect([repeated.status, repeated.body.data?.id]).toEqual([200, joined.body.data.id])
       // Joining is not a login.
-      expect((await w.operator.rpc('ssh_hosts.get', { id: joined.body.data.id })).body.data.last_seen_at).toBeNull()
+      expect((await w.operator.rpc('ssh_hosts.get', { id: joined.body.data.id })).body.data.last_session_at).toBeNull()
       const again = await anon.rpc('ssh_hosts.join', { token: token.token, hostnames: ['web2.prod.corp'], public_keys: [work.keygen('second-host').pub] })
       expect([again.status, again.body.error.code]).toEqual([401, 'invalid_token'])
       const [stored] = await query()`select token_hash, used_at from ssh_join_tokens`
       expect(stored!.token_hash).not.toBe(token.token)
       expect(stored!.used_at).not.toBeNull()
-      const listed = (await w.admin.rpc('ssh_join_tokens.list', { status: 'used' })).body
-      expect(listed.data).toEqual([expect.objectContaining({ id: token.id, host: expect.objectContaining({ name: 'web1.prod.corp' }) })])
-      expect(JSON.stringify(listed)).not.toContain(token.token)
+      // The page that made the token learns which host used it.
+      expect((await w.admin.rpc('ssh_join_tokens.get', { id: token.id })).body.data).toEqual({ id: token.id, host: { id: joined.body.data.id, name: 'web1.prod.corp' } })
+      const unused = (await w.admin.rpc('ssh_join_tokens.create', { host_group_id: w.hostGroup.id })).body.data
+      expect((await w.admin.rpc('ssh_join_tokens.get', { id: unused.id })).body.data).toEqual({ id: unused.id, host: null })
+      expect((await w.operator.rpc('ssh_join_tokens.get', { id: unused.id })).status).toBe(403)
+      expect((await w.admin.rpc('ssh_join_tokens.get', { id: w.hostGroup.id })).status).toBe(404)
     })
 
     ssh('lets a host join again with a new token and keeps it one host', async () => {
@@ -546,26 +549,17 @@ describe('ssh access, hosts, keys and the CA', async () => {
       for (const client of [w.operator, w.dev]) {
         for (const [method, body] of calls) expect({ method, status: (await client.rpc(method, body)).status }).toEqual({ method, status: 403 })
       }
-      // Reading: everyone reads CAs; operators read host groups and hosts; only admins read rules, groups and tokens.
+      // Reading: everyone reads CAs; operators read host groups and hosts; only admins read rules and groups.
       for (const client of [w.admin, w.operator, w.dev]) expect((await client.rpc('ssh_cas.list')).body.data).toHaveLength(1)
       expect((await w.operator.rpc('ssh_host_groups.list')).body.data).toHaveLength(1)
       expect((await w.dev.rpc('ssh_host_groups.list')).status).toBe(403)
-      for (const method of ['ssh_access_rules.list', 'groups.list', 'ssh_join_tokens.list']) {
+      for (const method of ['ssh_access_rules.list', 'groups.list']) {
         expect({ method, status: (await w.operator.rpc(method)).status }).toEqual({ method, status: 403 })
         expect((await w.admin.rpc(method)).status).toBe(200)
       }
       expect((await w.operator.rpc('ssh_hosts.list')).status).toBe(200)
       expect((await w.dev.rpc('ssh_hosts.list')).status).toBe(403)
       expect((await w.dev.rpc('ssh_hosts.create', { host_group_id: w.hostGroup.id, hostnames: ['a.prod.corp'], public_keys: ['x'] })).status).toBe(403)
-    })
-
-    it('names who created a join token', async () => {
-      const w = await world()
-      const token = (await w.admin.rpc('ssh_join_tokens.create', { host_group_id: w.hostGroup.id, label: 'rollout' })).body.data
-      expect(token.label).toBe('rollout')
-      const listed = (await w.admin.rpc('ssh_join_tokens.list')).body.data
-      expect(listed).toHaveLength(1)
-      expect(listed[0].created_by).toMatchObject({ name: expect.any(String) })
     })
 
     it('asks for a recent confirmation to change the CA, mint join tokens and change access, and never lets an API key do it', async () => {

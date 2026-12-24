@@ -14,7 +14,7 @@ const { t, locale } = useI18n()
           <span class="truncate font-medium">{{ host.name }}</span>
           <Badge v-if="showGroup" variant="outline" class="text-muted-foreground">{{ host.host_group.name }}</Badge>
         </span>
-        <span class="shrink-0 text-xs text-muted-foreground">{{ host.last_seen_at ? t('sshHosts.row.lastSession', { time: timeAgo(host.last_seen_at, locale) }) : t('sshHosts.row.noSession') }}</span>
+        <span class="shrink-0 text-xs text-muted-foreground">{{ host.last_session_at ? t('sshHosts.row.lastSession', { time: timeAgo(host.last_session_at, locale) }) : t('sshHosts.row.noSession') }}</span>
       </NuxtLink>
     </li>
   </ul>

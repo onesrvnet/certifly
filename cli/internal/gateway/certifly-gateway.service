@@ -4,7 +4,7 @@ Wants=network-online.target
 After=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/certifly-gateway run
+ExecStart=/opt/certifly-gateway/certifly-gateway run
 EnvironmentFile=/etc/certifly-gateway.env
 Restart=always
 RestartSec=5

@@ -12,6 +12,9 @@ export const SSH_CA_FILE = '/etc/ssh/certifly_ca.pub'
 /** The command that sets up a host and registers it, run on the host itself. */
 export const sshJoinCommand = (origin: string, token: string) => `curl -fsSL ${origin}/api/pki/ssh/join.sh | sudo sh -s -- ${token}`
 
+/** The command that downloads and installs a gateway, run on its server. */
+export const sshGatewayCommand = (origin: string, token: string) => `curl -fsSL ${origin}/api/pki/ssh/gateway.sh | sudo sh -s -- ${token}`
+
 type Translate = (key: string, params?: Record<string, unknown>) => string
 
 /** "90 d", "8 h", "3 h 12 min", "30 min": a length of time in whole units. */

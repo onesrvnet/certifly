@@ -76,7 +76,7 @@ const keyType = (key: string) => key.trim().split(/\s+/)[0] ?? ''
           <div class="flex flex-wrap gap-2">
             <MetaChip v-if="auth.can('instance', 'read_ssh_host_groups')" :label="t('sshHosts.detail.hostGroup')"><NuxtLink :to="`/ssh/host-groups/${host.host_group.id}`" class="text-primary underline-offset-4 hover:underline">{{ host.host_group.name }}</NuxtLink></MetaChip>
             <MetaChip v-else :label="t('sshHosts.detail.hostGroup')">{{ host.host_group.name }}</MetaChip>
-            <MetaChip :label="t('sshHosts.detail.lastSession')">{{ host.last_seen_at ? timeAgo(host.last_seen_at, locale) : t('sshHosts.detail.none') }}</MetaChip>
+            <MetaChip :label="t('sshHosts.detail.lastSession')">{{ host.last_session_at ? timeAgo(host.last_session_at, locale) : t('sshHosts.detail.none') }}</MetaChip>
             <MetaChip :label="t('sshHosts.dialog.address')"><span class="font-mono">{{ host.address ?? host.hostnames[0] }}</span></MetaChip>
             <MetaChip :label="t('sshGateways.dialog.port')">{{ host.port }}</MetaChip>
           </div>

@@ -5,8 +5,7 @@ import { toast } from 'vue-sonner'
 import type { Group, SshAccessRule, SshHost, SshHostGroup } from '~/types/api'
 
 /**
- * One host group: who may log in as whom (access), its hosts, join tokens for new hosts, and
- * the settings. Admins change what they may; operators read.
+ * One host group: who may log in as whom (access), its hosts and the settings. Admins change what they may; operators read.
  */
 definePageMeta({ header: false, requires: ['instance', 'read_ssh_host_groups'] })
 
@@ -30,9 +29,8 @@ useHead({ htmlAttrs: { style: 'scroll-padding: 5rem 0 5.5rem' } })
 
 const canManage = computed(() => auth.can('instance', 'manage_ssh_host_groups'))
 const canReadRules = computed(() => auth.can('instance', 'read_groups'))
-const canReadTokens = computed(() => auth.can('instance', 'read_ssh_join_tokens'))
 
-const TABS = computed(() => [...(canReadRules.value ? ['access'] : []), 'hosts', ...(canReadTokens.value ? ['tokens'] : []), 'settings'])
+const TABS = computed(() => [...(canReadRules.value ? ['access'] : []), 'hosts', 'settings'])
 const tab = computed({
   get: () => (typeof route.query.tab === 'string' && TABS.value.includes(route.query.tab) ? route.query.tab : TABS.value[0]!),
   set: (value: string) => router.replace({ query: { ...route.query, tab: value } }),
@@ -218,10 +216,6 @@ const remove = useAction(async () => {
           <p v-if="!hosts.length" class="rounded-md border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">{{ t('sshHosts.emptyInGroup') }}</p>
           <SshHostRows v-else :hosts="hosts" />
           <Button v-if="hostsCursor" variant="outline" class="self-center" :loading="hostsLoading" @click="loadHosts(true)">{{ t('common.loadMore') }}</Button>
-        </TabsContent>
-
-        <TabsContent v-if="canReadTokens" value="tokens">
-          <SshJoinTokens :host-group="group" />
         </TabsContent>
 
         <TabsContent value="settings">

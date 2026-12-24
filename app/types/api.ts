@@ -266,9 +266,8 @@ export interface RpcInput {
   'ssh_hosts.create': { host_group_id: string; name?: string; hostnames: string[]; public_keys: string[]; address?: string | null; port?: number }
   'ssh_hosts.update': { id: string; name?: string; host_group_id?: string; hostnames?: string[]; public_keys?: string[]; address?: string | null; port?: number; record_sessions?: boolean | null }
   'ssh_hosts.delete': { id: string }
-  'ssh_join_tokens.list': { host_group_id?: string; status?: 'open' | 'used' | 'expired'; cursor?: string; limit?: number }
-  'ssh_join_tokens.create': { host_group_id: string; label?: string; ttl_seconds?: number }
-  'ssh_join_tokens.delete': { id: string }
+  'ssh_join_tokens.get': { id: string }
+  'ssh_join_tokens.create': { host_group_id: string }
   'ssh_access.get': Record<string, never>
   'ssh_hosts.reachable': { cursor?: string; limit?: number }
   'cli_logins.get': { login_id: string }
@@ -366,7 +365,7 @@ export type SshAccessRule = RpcOutput<'ssh_access_rules.list'>['data'][number]
 export type Group = RpcOutput<'groups.list'>['data'][number]
 export type GroupMember = RpcOutput<'group_members.list'>['data'][number]
 export type SshHost = RpcOutput<'ssh_hosts.list'>['data'][number]
-export type SshJoinToken = RpcOutput<'ssh_join_tokens.list'>['data'][number]
+export type SshJoinToken = RpcOutput<'ssh_join_tokens.create'>['data']
 export type CliLogin = RpcOutput<'cli_logins.get'>['data']
 export type CliSession = RpcOutput<'cli_sessions.list'>['data'][number]
 export type SshSecurityKey = RpcOutput<'ssh_security_keys.list'>['data'][number]

@@ -280,7 +280,6 @@ export async function signSshSession(ctx: Context, gateway: SshGatewayRow, input
     })
     const recorded = host.record_sessions ?? group.record_sessions
     const [row] = await tx.update(s).set({ status: 'active', started_at: new Date(now), recorded, certificate_serial: serial.toString() }).where(eq(s.id, session.id)).returning()
-    await tx.update(schema.sshHosts).set({ last_seen_at: new Date(now) }).where(eq(schema.sshHosts.id, host.id))
     await touchSshKey(tx, person_key)
     await recordEvent(
       ctx,

@@ -154,8 +154,6 @@ export const sshHosts = pgTable(
     public_keys: text().array().notNull(),
     /** Accounts of the operating system, reported when the host joined. Nobody gets one as their own username. */
     system_accounts: text().array().notNull().default([]),
-    /** The last time it joined or a session was opened on it. */
-    last_seen_at: timestamp({ withTimezone: true }),
     created_by_user_id: uuid().references(() => users.id, { onDelete: 'set null' }),
     ...timestamps,
   },
@@ -170,9 +168,7 @@ export const sshJoinTokens = pgTable(
     host_group_id: uuid()
       .notNull()
       .references(() => sshHostGroups.id, { onDelete: 'cascade' }),
-    label: text().notNull().default(''),
     token_hash: text().notNull().unique(),
-    last4: text().notNull(),
     expires_at: timestamp({ withTimezone: true }).notNull(),
     used_at: timestamp({ withTimezone: true }),
     host_id: uuid().references(() => sshHosts.id, { onDelete: 'set null' }),
