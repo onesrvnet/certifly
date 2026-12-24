@@ -21,6 +21,8 @@ const command = ref('')
 const patterns = computed(() => props.hostGroups.find((g) => g.id === hostGroupId.value)?.host_patterns ?? [])
 
 const create = useAction(async () => {
+  // A second token would replace the one whose command is already on its way to the host.
+  if (token.value) return
   const { data } = await rpc('ssh_join_tokens.create', { host_group_id: hostGroupId.value })
   command.value = sshJoinCommand(window.location.origin, data.token)
   token.value = data

@@ -21,6 +21,9 @@ interface Props extends PrimitiveProps {
 const props = withDefaults(defineProps<Props>(), {
   as: "button",
 })
+
+// Browsers submit the form around a button without a type. Submit buttons say so themselves.
+const type = computed(() => (props.as === "button" && !props.asChild ? "button" : undefined))
 </script>
 
 <template>
@@ -31,6 +34,7 @@ const props = withDefaults(defineProps<Props>(), {
     :data-loading="loading || undefined"
     :aria-busy="loading || undefined"
     :disabled="disabled || loading || undefined"
+    :type="type"
     :as="as"
     :as-child="asChild"
     :class="cn(buttonVariants({ variant, size }), props.class)"
