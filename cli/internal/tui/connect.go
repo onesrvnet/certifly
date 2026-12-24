@@ -8,6 +8,7 @@ import (
 	"math"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 
 	"charm.land/bubbles/v2/textinput"
@@ -17,6 +18,7 @@ import (
 	"github.com/onesrvnet/certifly/cli/internal/app"
 	"github.com/onesrvnet/certifly/cli/internal/connect"
 	"github.com/onesrvnet/certifly/cli/internal/keys"
+	"github.com/onesrvnet/certifly/cli/internal/safetext"
 	"github.com/onesrvnet/certifly/cli/internal/session"
 )
 
@@ -55,6 +57,8 @@ type (
 		to      connectTarget
 		started time.Time
 		err     error
+		// problem is what the gateway said last, if anything.
+		problem string
 	}
 )
 
@@ -160,9 +164,10 @@ func (m *connectModel) event(e connect.Event) tea.Cmd {
 // shell hands the terminal to ssh on the finished connection.
 func (m *connectModel) shell() tea.Cmd {
 	c, to, started := m.conn, m.to, time.Now()
-	return tea.Exec(&cleanShell{c.Shell(), m.ui.height}, func(err error) tea.Msg {
+	sh := &cleanShell{Cmd: c.Shell(), height: m.ui.height}
+	return tea.Exec(sh, func(err error) tea.Msg {
 		c.Close()
-		return shellMsg{c, to, started, err}
+		return shellMsg{c, to, started, err, sh.said.problem()}
 	})
 }
 
@@ -173,7 +178,8 @@ func direct(u *ui, target connect.Target, to connectTarget) tea.Cmd {
 		return func() tea.Msg { return shellMsg{to: to, err: err} }
 	}
 	started := time.Now()
-	return tea.Exec(&cleanShell{cmd, u.height}, func(err error) tea.Msg { return shellMsg{nil, to, started, err} })
+	sh := &cleanShell{Cmd: cmd, height: u.height}
+	return tea.Exec(sh, func(err error) tea.Msg { return shellMsg{nil, to, started, err, sh.said.problem()} })
 }
 
 // cleanShell starts a program on an empty screen. What was there before the TUI, or is left of an
@@ -181,6 +187,7 @@ func direct(u *ui, target connect.Target, to connectTarget) tea.Cmd {
 type cleanShell struct {
 	*exec.Cmd
 	height int
+	said   lastWords
 }
 
 func (c *cleanShell) SetStdin(r io.Reader) {
@@ -197,7 +204,7 @@ func (c *cleanShell) SetStdout(w io.Writer) {
 
 func (c *cleanShell) SetStderr(w io.Writer) {
 	if c.Stderr == nil {
-		c.Stderr = w
+		c.Stderr = io.MultiWriter(w, &c.said)
 	}
 }
 
@@ -205,7 +212,44 @@ func (c *cleanShell) Run() error {
 	if c.Stdout != nil {
 		_, _ = io.WriteString(c.Stdout, "\x1b[999;1H"+strings.Repeat("\n", max(c.height, 1))+"\x1b[H")
 	}
-	return c.Cmd.Run()
+	// The shared connection may hold on to the pipe behind Stderr for longer than ssh runs.
+	c.WaitDelay = time.Second
+	err := c.Cmd.Run()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		return nil
+	}
+	return err
+}
+
+// lastWords keeps the end of what ssh writes to stderr. Programs in the shell do not write there,
+// their output comes through the terminal, so this is the gateway or ssh itself.
+type lastWords struct {
+	mu   sync.Mutex
+	tail []byte
+}
+
+func (l *lastWords) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.tail = append(l.tail, p...)
+	if over := len(l.tail) - 4096; over > 0 {
+		l.tail = append([]byte(nil), l.tail[over:]...)
+	}
+	return len(p), nil
+}
+
+// problem is the last thing the gateway said about why there is no shell any more.
+func (l *lastWords) problem() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	last := ""
+	for line := range strings.Lines(string(l.tail)) {
+		text, ok := strings.CutPrefix(strings.TrimSpace(line), "certifly: ")
+		if ok && text != "this session is recorded" {
+			last = safetext.Clean(strings.TrimSuffix(strings.TrimPrefix(text, "The host "), "."))
+		}
+	}
+	return last
 }
 
 func (m *connectModel) press(key tea.KeyPressMsg) tea.Cmd {
@@ -423,6 +467,8 @@ func (m shellMsg) ending() (text string, ok bool) {
 		return fmt.Sprintf("%s, %s", name, took), true
 	case !errors.As(m.err, &exit):
 		return m.err.Error(), false
+	case exit.ExitCode() == 255 && m.problem != "":
+		return m.problem, false
 	case exit.ExitCode() == 255:
 		return fmt.Sprintf("Lost the connection to %s after %s", name, took), false
 	default:
