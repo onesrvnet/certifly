@@ -56,11 +56,14 @@ const add = useAction(async () => {
 })
 
 const revoking = ref<SshUserKey | null>(null)
+const revokeLink = props.user ? null : useRevokeLink(keys, (key) => (revoking.value = key))
 const revoke = useAction(async () => {
-  if (!revoking.value) return
-  await rpc('ssh_user_keys.revoke', { id: revoking.value.id })
+  const key = revoking.value
+  if (!key) return
+  await rpc('ssh_user_keys.revoke', { id: key.id })
   revoking.value = null
   toast.success(t('sshUserKeys.revokedToast'))
+  revokeLink?.finish(key.id)
   await refresh()
 })
 const restore = useAction(async (key: SshUserKey) => {

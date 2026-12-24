@@ -25,6 +25,7 @@ const state = computed(() => outcome.value ?? (login.value && login.value.status
 const approve = useAction(async () => {
   await rpc('cli_logins.approve', { login_id: id.value })
   outcome.value = 'approved'
+  closeTabSoon()
 })
 const deny = useAction(async () => {
   await rpc('cli_logins.deny', { login_id: id.value })

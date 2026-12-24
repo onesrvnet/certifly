@@ -53,7 +53,7 @@ async function requestCode() {
 
 async function onVerified() {
   await auth.load()
-  await navigateTo(safeRedirect(route.query.redirect))
+  await navigateTo(safeRedirect(route.query.redirect), { replace: true })
 }
 
 function changeEmail() {

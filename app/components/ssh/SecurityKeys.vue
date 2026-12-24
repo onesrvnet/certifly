@@ -47,6 +47,7 @@ async function rename() {
 }
 
 const revoking = ref<SshSecurityKey | null>(null)
+const revokeLink = props.user ? null : useRevokeLink(keys, (key) => (revoking.value = key))
 const revoke = useAction(async () => {
   const key = revoking.value
   if (!key) return
@@ -55,6 +56,7 @@ const revoke = useAction(async () => {
   keys.value = [...keys.value.filter((k) => k.id !== key.id && !k.revoked_at), updated.data, ...keys.value.filter((k) => k.id !== key.id && k.revoked_at)]
   revoking.value = null
   toast.success(t('sshSecurityKeys.revokedToast'))
+  revokeLink?.finish(key.id)
 })
 const restore = useAction(async (key: SshSecurityKey) => {
   await rpc('ssh_security_keys.restore', { id: key.id })

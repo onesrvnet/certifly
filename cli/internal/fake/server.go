@@ -35,8 +35,10 @@ type Server struct {
 	DenyKey    bool
 	// Registered holds the fingerprints of approved YubiKeys; the prod host group accepts only these.
 	Registered map[string]bool
-	keyUpload  string
-	keyPolls   int
+	// Revoked holds those of them that were revoked again.
+	Revoked   map[string]bool
+	keyUpload string
+	keyPolls  int
 }
 
 // New starts a fake with a prod (YubiKey required) and a staging host group and a few hosts.
@@ -49,6 +51,7 @@ func New() *Server {
 		},
 		pollsUntil: 1,
 		Registered: map[string]bool{},
+		Revoked:    map[string]bool{},
 	}
 	add := func(name, group string, logins ...string) {
 		gid := "hg-" + group
@@ -160,7 +163,12 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		default:
 			list := []api.SecurityKey{}
 			for fingerprint := range s.Registered {
-				list = append(list, api.SecurityKey{ID: "k-1", Name: "laptop", Fingerprint: fingerprint, Model: "YubiKey 5 Series", Attested: true})
+				k := api.SecurityKey{ID: "k-1", Name: "laptop", Fingerprint: fingerprint, Model: "YubiKey 5 Series", Attested: true}
+				if s.Revoked[fingerprint] {
+					now := time.Now()
+					k.RevokedAt = &now
+				}
+				list = append(list, k)
 			}
 			ok(w, map[string]any{"data": list})
 		}
@@ -208,4 +216,11 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	default:
 		fail(w, 404, "not_found")
 	}
+}
+
+// Revoke revokes a registered YubiKey, as the person does in the browser.
+func (s *Server) Revoke(fingerprint string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Revoked[fingerprint] = true
 }

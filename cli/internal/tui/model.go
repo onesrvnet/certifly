@@ -259,7 +259,7 @@ func (m *Model) frames() time.Duration {
 			fast = fast || m.sessions.moving()
 		case tabKeys:
 			fast = fast || m.keys.moving()
-			slow = slow || m.keys.reg != nil && m.keys.reg.err == nil || m.keys.adding != nil
+			slow = slow || m.keys.reg != nil && m.keys.reg.err == nil || m.keys.adding != nil || m.keys.removing != nil && m.keys.removing.waiting
 		case tabSettings:
 			fast = fast || m.settings.moving()
 		}
@@ -370,6 +370,11 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		m.keys.reg = nil
 		m.say("Added the key "+msg.name, true)
 		return m.refresh()
+	case keyRemovedMsg:
+		m.say("Removed the key "+msg.name, true)
+		return m.refresh()
+	case keyRevokedMsg:
+		return m.keys.update(msg)
 	case keyWatchMsg:
 		return m.keys.update(msg)
 	}
@@ -429,6 +434,7 @@ func (m *Model) loaded(msg overviewMsg) tea.Cmd {
 	}
 	m.overview = msg.ov
 	m.keys.ov = msg.ov
+	m.keys.setCursor(m.keys.cursor)
 	m.settings.groups = msg.ov.Access.HostGroups
 	m.sessions.set(msg.ov.Sessions)
 	m.hosts.setHosts(msg.ov.Hosts, m.history)
@@ -438,7 +444,7 @@ func (m *Model) loaded(msg overviewMsg) tea.Cmd {
 // typing reports whether letters go to an input or a question instead of the shortcuts.
 func (m *Model) typing() bool {
 	return m.tab == tabHosts && m.hosts.searching || m.tab == tabSessions && m.sessions.ending != "" ||
-		m.tab == tabKeys && m.keys.reg != nil || m.tab == tabSettings && m.settings.leaving
+		m.tab == tabKeys && (m.keys.reg != nil || m.keys.removing != nil) || m.tab == tabSettings && m.settings.leaving
 }
 
 func (m *Model) main(msg tea.Msg) tea.Cmd {

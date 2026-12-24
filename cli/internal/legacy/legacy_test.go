@@ -6,6 +6,27 @@ import (
 	"testing"
 )
 
+func TestCleanUpRemovesOldCertificatesOnly(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, "cfg")
+	t.Setenv("HOME", home)
+	t.Setenv("CERTIFLY_CONFIG_DIR", dir)
+	certs := filepath.Join(dir, "certs")
+	_ = os.MkdirAll(certs, 0o700)
+	for _, f := range []string{"prod.pub", "prod-cert.pub", "mine.txt"} {
+		_ = os.WriteFile(filepath.Join(certs, f), nil, 0o600)
+	}
+	CleanUp()
+	if left, _ := os.ReadDir(certs); len(left) != 1 || left[0].Name() != "mine.txt" {
+		t.Fatalf("left %v", left)
+	}
+	_ = os.Remove(filepath.Join(certs, "mine.txt"))
+	CleanUp()
+	if _, err := os.Stat(certs); !os.IsNotExist(err) {
+		t.Fatal("the empty folder is still there")
+	}
+}
+
 func TestCleanUpRemovesOnlyItsOwnInclude(t *testing.T) {
 	home := t.TempDir()
 	dir := filepath.Join(home, "cfg")

@@ -24,6 +24,7 @@ const state = computed(() => outcome.value ?? (enrollment.value && enrollment.va
 const approve = useAction(async () => {
   await rpc('ssh_security_key_enrollments.approve', { enrollment_id: id.value })
   outcome.value = 'approved'
+  closeTabSoon()
 })
 const deny = useAction(async () => {
   await rpc('ssh_security_key_enrollments.deny', { enrollment_id: id.value })

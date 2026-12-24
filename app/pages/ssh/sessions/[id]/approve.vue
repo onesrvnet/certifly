@@ -25,6 +25,7 @@ const state = computed(() => outcome.value ?? (request.value && request.value.st
 const approve = useAction(async () => {
   await rpc('ssh_session_requests.approve', { id: id.value })
   outcome.value = 'approved'
+  closeTabSoon()
 })
 const deny = useAction(async () => {
   await rpc('ssh_session_requests.deny', { id: id.value })

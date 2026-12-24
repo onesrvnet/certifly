@@ -9,6 +9,7 @@ import (
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/onesrvnet/certifly/cli/internal/api"
 	"github.com/onesrvnet/certifly/cli/internal/app"
@@ -376,16 +377,97 @@ func left(until time.Time) string {
 
 // keysModel shows the registered keys and those on this computer that are not registered yet.
 type keysModel struct {
-	ui     *ui
-	app    *app.App
-	ov     app.Overview
+	ui  *ui
+	app *app.App
+	ov  app.Overview
+	// cursor is the selected one of rows.
 	cursor int
 	sel    tween
 	since  time.Time
 	reg    *registering
 	// adding is the key the person adds in the browser; its arrival is watched for.
 	adding *keys.Key
-	err    error
+	// removing is the key the person takes away.
+	removing *removingKey
+	err      error
+}
+
+type rowKind int
+
+const (
+	rowRegistered rowKind = iota
+	rowRegister
+	rowLocal
+	// rowRevoked is a revoked key whose files are still on this computer.
+	rowRevoked
+)
+
+// keyRow is a line of the page that can be selected: a key, or the button that registers a YubiKey.
+type keyRow struct {
+	kind                       rowKind
+	id, name, fingerprint, tag string
+	used                       *time.Time
+	// local is the position in localKeys.
+	local int
+}
+
+func (r keyRow) zone() string {
+	if r.kind == rowRegister {
+		return "register"
+	}
+	return r.fingerprint
+}
+
+func (m keysModel) rows() []keyRow {
+	var out, revoked []keyRow
+	made := keys.Made()
+	for _, k := range m.ov.Registered.Security {
+		row := keyRow{kind: rowRegistered, id: k.ID, name: k.Name, fingerprint: k.Fingerprint, tag: k.Model, used: k.LastUsedAt}
+		if row.tag == "" {
+			row.tag = "Security key"
+		}
+		if k.RevokedAt == nil {
+			out = append(out, row)
+		} else if k.Fingerprint == made {
+			row.kind = rowRevoked
+			revoked = append(revoked, row)
+		}
+	}
+	for _, k := range m.ov.Registered.User {
+		if k.RevokedAt == nil {
+			out = append(out, keyRow{kind: rowRegistered, id: k.ID, name: k.Name, fingerprint: k.Fingerprint, tag: "SSH key", used: k.LastUsedAt})
+		}
+	}
+	out = append(out, keyRow{kind: rowRegister})
+	for i, k := range m.localKeys() {
+		out = append(out, keyRow{kind: rowLocal, name: k.Label(), fingerprint: k.Fingerprint, local: i})
+	}
+	return append(out, revoked...)
+}
+
+func (m keysModel) selected() keyRow {
+	rows := m.rows()
+	return rows[min(m.cursor, len(rows)-1)]
+}
+
+// act does what enter does on the selected row.
+func (m *keysModel) act() tea.Cmd {
+	switch row := m.selected(); row.kind {
+	case rowRegister:
+		return m.register()
+	case rowLocal:
+		return m.add(row.local)
+	default:
+		return m.remove()
+	}
+}
+
+func (m *keysModel) remove() tea.Cmd {
+	if row := m.selected(); row.kind == rowRegistered || row.kind == rowRevoked {
+		m.err = nil
+		m.removing = &removingKey{ui: m.ui, app: m.app, row: row, files: keys.Made() == row.fingerprint, server: m.app.Config.Server}
+	}
+	return nil
 }
 
 // localKeys are the unregistered keys on this computer.
@@ -445,10 +527,8 @@ func watchKey(a *app.App, k keys.Key) tea.Cmd {
 }
 
 func (m *keysModel) setCursor(i int) {
-	if n := len(m.localKeys()); n > 0 {
-		m.cursor = min(max(i, 0), n-1)
-		m.ui.moveTo(&m.sel, float64(m.cursor), glide)
-	}
+	m.cursor = min(max(i, 0), len(m.rows())-1)
+	m.ui.moveTo(&m.sel, float64(m.cursor), glide)
 }
 
 func (m *keysModel) update(msg tea.Msg) tea.Cmd {
@@ -468,6 +548,25 @@ func (m *keysModel) update(msg tea.Msg) tea.Cmd {
 		m.adding = nil
 		return func() tea.Msg { return keyAddedMsg{w.name} }
 	}
+	if w, ok := msg.(keyRevokedMsg); ok {
+		if w.r != m.removing || w.r == nil {
+			return nil
+		}
+		cmd, over := m.removing.revoked(w)
+		if over {
+			m.removing = nil
+		}
+		return cmd
+	}
+	if wheel, ok := msg.(tea.MouseWheelMsg); ok && m.reg == nil && m.removing == nil {
+		switch wheel.Button {
+		case tea.MouseWheelUp:
+			m.setCursor(m.cursor - 1)
+		case tea.MouseWheelDown:
+			m.setCursor(m.cursor + 1)
+		}
+		return nil
+	}
 	key, ok := msg.(tea.KeyPressMsg)
 	if !ok {
 		if m.reg != nil {
@@ -486,6 +585,13 @@ func (m *keysModel) update(msg tea.Msg) tea.Cmd {
 		}
 		return m.reg.update(msg)
 	}
+	if m.removing != nil {
+		cmd, over := m.removing.press(key.String())
+		if over {
+			m.removing = nil
+		}
+		return cmd
+	}
 	switch key.String() {
 	case "up", "k":
 		m.setCursor(m.cursor - 1)
@@ -493,8 +599,14 @@ func (m *keysModel) update(msg tea.Msg) tea.Cmd {
 		m.setCursor(m.cursor + 1)
 	case "y":
 		return m.register()
-	case "a", "enter":
-		return m.add(m.cursor)
+	case "enter":
+		return m.act()
+	case "a":
+		if row := m.selected(); row.kind == rowLocal {
+			return m.add(row.local)
+		}
+	case "x":
+		return m.remove()
 	case "o":
 		session.OpenBrowser(m.app.Config.Server + "/ssh/access")
 	case "esc":
@@ -504,14 +616,17 @@ func (m *keysModel) update(msg tea.Msg) tea.Cmd {
 }
 
 func (m *keysModel) click(id string) tea.Cmd {
+	if m.reg != nil || m.removing != nil {
+		return nil
+	}
 	kind, rest, _ := strings.Cut(id, ":")
-	for i, k := range m.localKeys() {
-		if k.Fingerprint != rest {
+	for i, row := range m.rows() {
+		if row.zone() != rest {
 			continue
 		}
 		m.setCursor(i)
-		if kind == "add" {
-			return m.add(i)
+		if kind == "act" {
+			return m.act()
 		}
 	}
 	return nil
@@ -525,11 +640,17 @@ func (m keysModel) help() [][2]string {
 	if m.reg != nil {
 		return m.reg.help()
 	}
-	out := [][2]string{{"y", "register YubiKey"}}
-	if len(m.localKeys()) > 0 {
-		out = append(out, [2]string{"a", "add selected key"})
+	if m.removing != nil {
+		return m.removing.help()
 	}
-	return append(out, [2]string{"o", "manage in browser"})
+	out := [][2]string{{"↑↓", "choose"}}
+	switch m.selected().kind {
+	case rowRegistered, rowRevoked:
+		out = append(out, [2]string{"x", "remove"})
+	case rowLocal:
+		out = append(out, [2]string{"a", "add"})
+	}
+	return append(out, [2]string{"y", "register YubiKey"}, [2]string{"o", "manage in browser"})
 }
 
 func (m keysModel) View(width int) string {
@@ -537,51 +658,55 @@ func (m keysModel) View(width int) string {
 	if m.reg != nil {
 		return m.reg.View(width)
 	}
+	if m.removing != nil {
+		return m.removing.View(width)
+	}
 	here := map[string]bool{}
 	for _, k := range m.ov.Keys {
 		here[k.Fingerprint] = true
 	}
+	rows := m.rows()
+	cursor := min(m.cursor, len(rows)-1)
 	lines := []string{t.Section.Render("Registered")}
-	row := func(name, kind, fingerprint string, used *time.Time) {
-		mark, where := t.Dim.Render("○"), "not on this computer"
-		if here[fingerprint] {
-			mark, where = t.OK.Render("●"), "on this computer"
-		}
-		if used != nil {
-			where += ", used " + ago(time.Since(*used))
-		}
-		lines = append(lines, "  "+mark+" "+fit(t.Row.Render(truncate(name, 22)), 23)+" "+fit(t.Dim.Render(truncate(kind, 18)), 19)+" "+t.Dim.Render(where))
-	}
-	count := 0
-	for _, k := range m.ov.Registered.Security {
-		if k.RevokedAt == nil {
-			kind := k.Model
-			if kind == "" {
-				kind = "Security key"
-			}
-			row(k.Name, kind, k.Fingerprint, k.LastUsedAt)
-			count++
-		}
-	}
-	for _, k := range m.ov.Registered.User {
-		if k.RevokedAt == nil {
-			row(k.Name, "SSH key", k.Fingerprint, k.LastUsedAt)
-			count++
-		}
-	}
-	if count == 0 {
+	if rows[0].kind == rowRegister {
 		lines = append(lines, t.Dim.Render("  None yet. You need one to connect."))
 	}
-	lines = append(lines, "", u.button("key:y", "Register YubiKey", count == 0))
-	if list := m.localKeys(); len(list) > 0 {
-		lines = append(lines, "", t.Section.Render("On this computer, not registered"))
-		for i, k := range list {
-			line := t.Row.Render(k.Label())
-			if i == m.cursor {
-				line = fit(line, width-9) + " " + u.button("add:"+k.Fingerprint, "Add", false)
+	local := false
+	for i, row := range rows {
+		var line, action string
+		switch row.kind {
+		case rowRegister:
+			k := u.highlight(m.sel, i)
+			button := u.button("act:register", "Register YubiKey", rows[0].kind == rowRegister || i == cursor)
+			lines = append(lines, "", ansi.Truncate(u.selectedRow("", 3, k), 2, "")+button)
+			continue
+		case rowRegistered:
+			mark, where := t.Dim.Render("○"), "not on this computer"
+			if here[row.fingerprint] {
+				mark, where = t.OK.Render("●"), "on this computer"
 			}
-			lines = append(lines, u.zones.mark("local:"+k.Fingerprint, u.selectedRow(line, width, u.highlight(m.sel, i))))
+			if row.used != nil {
+				where += ", used " + ago(time.Since(*row.used))
+			}
+			line = mark + " " + fit(t.Row.Render(truncate(row.name, 22)), 23) + " " + fit(t.Dim.Render(truncate(row.tag, 18)), 19) + " " + t.Dim.Render(where)
+			action = "Remove"
+		case rowLocal:
+			line, action = t.Row.Render(row.name), "Add"
+		case rowRevoked:
+			line, action = t.Row.Render(truncate(row.name, 22))+t.Dim.Render("  revoked, its files are still here"), "Remove"
 		}
+		if row.kind != rowRegistered && !local {
+			local = true
+			lines = append(lines, "", t.Section.Render("On this computer, not registered"))
+		}
+		if i == cursor {
+			line = fit(line, width-5-len(action)) + " " + u.button("act:"+row.fingerprint, action, false)
+		}
+		k := u.highlight(m.sel, i)
+		if k == 0 && u.hover == "row:"+row.fingerprint {
+			k = 0.4
+		}
+		lines = append(lines, u.zones.mark("row:"+row.fingerprint, u.selectedRow(line, width, k)))
 	}
 	if m.adding != nil {
 		lines = append(lines, "", u.spinner()+" Copied "+t.Strong.Render(m.adding.Label())+". Paste it under Add key in your browser.")

@@ -26,6 +26,14 @@ func CleanUp() {
 	}
 	_ = os.Remove(old)
 	_ = os.Remove(filepath.Join(dir, "known_hosts"))
+	// The certificates of the host groups; the folder stays if something else is in it.
+	certs := filepath.Join(dir, "certs")
+	found, _ := filepath.Glob(filepath.Join(certs, "*-cert.pub"))
+	for _, cert := range found {
+		_ = os.Remove(cert)
+		_ = os.Remove(strings.TrimSuffix(cert, "-cert.pub") + ".pub")
+	}
+	_ = os.Remove(certs)
 	sock := filepath.Join(dir, "agent.sock")
 	if conn, err := net.DialTimeout("unix", sock, time.Second); err == nil {
 		_ = conn.SetDeadline(time.Now().Add(2 * time.Second))

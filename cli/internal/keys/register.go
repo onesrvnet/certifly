@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"github.com/onesrvnet/certifly/cli/internal/api"
 	"github.com/onesrvnet/certifly/cli/internal/config"
 	"github.com/onesrvnet/certifly/cli/internal/safetext"
@@ -191,6 +193,35 @@ func (r *Registration) Discard() {
 	for _, f := range []string{r.Path, r.Path + ".pub", r.Path + ".challenge", r.Path + ".attestation"} {
 		_ = os.Remove(f)
 	}
+}
+
+// Made is the fingerprint of the YubiKey key that certifly made on this computer, or empty.
+func Made() string {
+	line, err := os.ReadFile(filepath.Join(config.Dir(), keyFileName+".pub"))
+	if err != nil {
+		return ""
+	}
+	pub, _, _, _, err := ssh.ParseAuthorizedKey(line)
+	if err != nil {
+		return ""
+	}
+	return ssh.FingerprintSHA256(pub)
+}
+
+// Forget deletes the files of the key that certifly made here, if it is the one with this
+// fingerprint. The YubiKey itself holds nothing of it.
+func Forget(fingerprint string) error {
+	if fingerprint == "" || Made() != fingerprint {
+		return nil
+	}
+	path := filepath.Join(config.Dir(), keyFileName)
+	// The public half goes last: while it is there, a failed attempt can be repeated.
+	for _, f := range []string{path + ".challenge", path + ".attestation", path, path + ".pub"} {
+		if err := os.Remove(f); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return nil
 }
 
 // Model describes the uploaded key for the person: the YubiKey model, or that it is not attested.
