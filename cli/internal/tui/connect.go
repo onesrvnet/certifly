@@ -239,6 +239,7 @@ func (l *lastWords) problem() string {
 	last := ""
 	for line := range strings.Lines(string(l.tail)) {
 		text, ok := strings.CutPrefix(strings.TrimSpace(line), "certifly: ")
+		// Older gateways say this at the start.
 		if ok && text != "this session is recorded" {
 			last = safetext.Clean(strings.TrimSuffix(strings.TrimPrefix(text, "The host "), "."))
 		}

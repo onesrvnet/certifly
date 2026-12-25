@@ -37,6 +37,9 @@ function start(command: string, args: string[], env: Record<string, string> = {}
   return { child, done, stderr: () => out.stderr, stdout: () => Buffer.concat(chunks).toString() }
 }
 
+/** What a terminal shows, without the colours. */
+const shown = (text: string) => text.replace(/\x1b\[[0-9;:]*m/g, '')
+
 async function until<T>(what: string, check: () => T | Promise<T>, ms = 15_000): Promise<NonNullable<T>> {
   for (const end = Date.now() + ms; ; ) {
     const value = await check()
@@ -250,7 +253,7 @@ describe.skipIf(!hasSshKeygen || !hasGo || !existsSync(SSHD))('the ssh gateway p
     const client = await w.ssh([], { args: ['-tt'] })
     client.child.stdin!.write('echo first-$((40+2))\n')
     await until('output', () => client.stdout().includes('first-42'))
-    expect(client.stderr()).toContain('this session is recorded')
+    expect(shown(client.stderr())).toContain('● Recorded')
     await until('the live recording', async () => (await w.recordings(client.id))[0]?.output.includes('first-42'))
     expect((await w.recordings(client.id))[0]!.finished).toBe(false)
     client.child.stdin!.write('exit 3\n')
@@ -319,7 +322,7 @@ describe.skipIf(!hasSshKeygen || !hasGo || !existsSync(SSHD))('the ssh gateway p
     const link = await until('the browser', () => existsSync(opened) && readFileSync(opened, 'utf8').match(/\/ssh\/sessions\/([0-9a-f-]+)\/approve/)?.[1])
     await until('the code', () => /[A-Z0-9]( [A-Z0-9]){3} - /.test(screen.stdout()))
     expect((await w.dev.rpc('ssh_session_requests.approve', { id: link })).status).toBe(200)
-    await until('the shell', () => screen.stdout().includes('this session is recorded'))
+    await until('the shell', () => shown(screen.stdout()).includes('● Recorded'))
     type('echo tui-$((40+2)); stty size\r')
     await until('output', () => screen.stdout().includes('tui-42') && screen.stdout().includes('30 110'))
     type('exit 3\r')
@@ -384,7 +387,7 @@ describe.skipIf(!hasSshKeygen || !hasGo || !existsSync(SSHD))('the ssh gateway p
     await until('the question', () => accepted.stdout().includes('Accept and save it?'))
     await pause()
     accepted.child.stdin!.write('\t\r')
-    await until('the shell', () => accepted.stderr().includes('this session is recorded'))
+    await until('the shell', () => shown(accepted.stderr()).includes('● Recorded'))
     accepted.child.stdin!.write('echo in-$((40+2)); exit 3\n')
     const shell = await accepted.done
     expect(shell.code, shell.stderr).toBe(3)
@@ -410,7 +413,7 @@ describe.skipIf(!hasSshKeygen || !hasGo || !existsSync(SSHD))('the ssh gateway p
     expect(await w.session(client.id)).toMatchObject({ status: 'active' })
     await w.admin.rpc('ssh_hosts.update', { id: w.host.id, port })
     client.child.stdin!.write('\r')
-    await until('the shell', () => client.stderr().includes('this session is recorded'))
+    await until('the shell', () => shown(client.stderr()).includes('● Recorded'))
     client.child.stdin!.write('exit 3\n')
     expect((await client.done).code).toBe(3)
     expect(await w.ended(client.id)).toMatchObject({ end_reason: 'closed' })
@@ -518,7 +521,7 @@ describe.skipIf(!hasSshKeygen || !hasGo || !existsSync(SSHD))('the ssh gateway p
     client.child.stdin!.write('\r')
     const id = await w.answer(client)
     expect(await w.session(id)).toMatchObject({ login: ME, host: { name: 'web1.prod.corp' } })
-    await until('the shell', () => client.stdout().includes('this session is recorded') || client.stderr().includes('this session is recorded'))
+    await until('the shell', () => shown(client.stdout()).includes('● Recorded') || shown(client.stderr()).includes('● Recorded'))
     client.child.stdin!.write('echo picked-$((40+2)); echo term=$TERM; exit 4\n')
     const { code, stdout } = await client.done
     expect(code).toBe(4)

@@ -34,13 +34,12 @@ func gather(requests <-chan *ssh.Request) (*terminal, bool) {
 				t.pty = &p
 			}
 		case "env":
-			var v struct{ Name, Value string }
 			// The host decides itself which of these it takes.
-			if ssh.Unmarshal(req.Payload, &v) == nil && len(t.env) < 100 {
+			if len(t.env) < 100 {
 				reply = true
 				t.env = append(t.env, &ssh.Request{Type: "env", Payload: req.Payload})
-				if v.Name == "COLORTERM" || v.Name == "NO_COLOR" {
-					t.vars = append(t.vars, v.Name+"="+v.Value)
+				if v := terminalVar(req.Payload); v != "" {
+					t.vars = append(t.vars, v)
 				}
 			}
 		case "window-change":
@@ -123,6 +122,15 @@ func (t *terminal) replay() []*ssh.Request {
 		out = append(out, &ssh.Request{Type: "pty-req", Payload: ssh.Marshal(*t.pty)})
 	}
 	return append(append(out, t.env...), t.start)
+}
+
+// terminalVar is the variable of an env request as NAME=value, if it says what the terminal can show.
+func terminalVar(payload []byte) string {
+	var v struct{ Name, Value string }
+	if ssh.Unmarshal(payload, &v) != nil || v.Name != "COLORTERM" && v.Name != "NO_COLOR" {
+		return ""
+	}
+	return v.Name + "=" + v.Value
 }
 
 // knownTerm replaces the names of newer terminals. Most hosts have no terminfo entry for them, and

@@ -551,6 +551,8 @@ func (s *session) serve(ctx context.Context, incoming ssh.NewChannel) {
 	defer up.Close()
 
 	var pty *ptyRequest
+	// What the client's own terminal can show.
+	var vars []string
 	var rec *recorder
 	started := false
 	finished := make(chan struct{})
@@ -588,6 +590,7 @@ func (s *session) serve(ctx context.Context, incoming ssh.NewChannel) {
 		case "pty-req":
 			var p ptyRequest
 			if !started && ssh.Unmarshal(req.Payload, &p) == nil {
+				vars = append(vars, "TERM="+p.Term)
 				if known := knownTerm(p.Term); known != p.Term {
 					p.Term = known
 					req.Payload = ssh.Marshal(p)
@@ -606,7 +609,12 @@ func (s *session) serve(ctx context.Context, incoming ssh.NewChannel) {
 					pty.Cols, pty.Rows = w.Cols, w.Rows
 				}
 			}
-		case "env", "signal", "break", "eow@openssh.com":
+		case "env":
+			ok = forward(up, req)
+			if v := terminalVar(req.Payload); v != "" {
+				vars = append(vars, v)
+			}
+		case "signal", "break", "eow@openssh.com":
 			ok = forward(up, req)
 		case "shell", "exec", "subsystem":
 			if started {
@@ -633,9 +641,10 @@ func (s *session) serve(ctx context.Context, incoming ssh.NewChannel) {
 					s.recordingFailed(err)
 					return
 				}
-				if pty != nil {
-					fmt.Fprint(ch.Stderr(), "certifly: this session is recorded\r\n")
-				}
+			}
+			if pty != nil {
+				card := tui.SessionCard{Host: s.host, Login: s.target.Login, Gateway: s.gatewayName, ID: s.id, Recorded: s.target.Recorded}
+				_ = card.Write(ch.Stderr(), vars, int(orDefault(pty.Cols, 80)))
 			}
 			started = true
 			// The host's answer first: a refused command has no output to wait for.
