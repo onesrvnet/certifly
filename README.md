@@ -8,7 +8,7 @@
 <h1 align="center">certifly</h1>
 
 <p align="center">
-  Your own private certificate authority, without the spreadsheet of expiry dates.
+  Your own private certificate authority, for easily maintaining all of your certificates.
 </p>
 
 <p align="center">
@@ -33,7 +33,7 @@ cert-manager can request them on their own over ACME. It keeps track of what it 
 you before anything expires.
 
 It is deliberately small. There is one instance and one team, with no organisations, projects or
-billing. You can read the whole thing in an afternoon.
+billing.
 
 ## Why we built it
 
@@ -60,9 +60,7 @@ run yourself, with nothing held back behind a paywall.
 ## Status
 
 **Pre-release.** Everything below is built and tested: the CA hierarchy, templates, issuance,
-revocation, ACME, EST, trust bundles, alerts and SSH access through a gateway with its command-line tool. It has
-not had an outside security review yet, so treat it as such before it protects anything you
-care about.
+revocation, ACME, EST, trust bundles, alerts and SSH access through a gateway with our command-line tool.
 
 ## What it does
 
