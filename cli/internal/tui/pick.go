@@ -14,32 +14,30 @@ import (
 	"github.com/onesrvnet/certifly/cli/internal/app"
 )
 
-// PickOptions describe the terminal the picker runs in, which is not the one of this process.
-type PickOptions struct {
-	Hosts []api.ReachableHost
-	// Person is shown in the corner.
-	Person string
+// Screen is a terminal that is not the one of this process.
+type Screen struct {
 	Input  io.Reader
 	Output io.Writer
 	// Env holds TERM and what else the terminal said about itself.
 	Env           []string
 	Width, Height int
-	// Resized delivers new sizes until the picker ends.
+	// Resized delivers new sizes until the program ends.
 	Resized <-chan [2]int
 }
 
-// Pick shows the host picker and returns the chosen host and login, or ok false when the person
-// left without choosing.
-func Pick(ctx context.Context, o PickOptions) (host, login string, ok bool, err error) {
-	m := newPickModel(o)
-	p := tea.NewProgram(m, tea.WithContext(ctx), tea.WithInput(o.Input), tea.WithOutput(o.Output), tea.WithEnvironment(o.Env),
-		tea.WithColorProfile(colorprofile.Env(o.Env)), tea.WithWindowSize(o.Width, o.Height), tea.WithoutSignals())
+// run shows a model on the screen until it quits. follow, if any, runs next to it and sends it news.
+func (s Screen) run(ctx context.Context, m tea.Model, follow func(send func(tea.Msg), done <-chan struct{})) (tea.Model, error) {
+	p := tea.NewProgram(m, tea.WithContext(ctx), tea.WithInput(s.Input), tea.WithOutput(s.Output), tea.WithEnvironment(s.Env),
+		tea.WithColorProfile(colorprofile.Env(s.Env)), tea.WithWindowSize(s.Width, s.Height), tea.WithoutSignals())
 	done := make(chan struct{})
 	defer close(done)
+	if follow != nil {
+		go follow(p.Send, done)
+	}
 	go func() {
 		for {
 			select {
-			case size := <-o.Resized:
+			case size := <-s.Resized:
 				p.Send(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
 			case <-done:
 				return
@@ -47,10 +45,25 @@ func Pick(ctx context.Context, o PickOptions) (host, login string, ok bool, err 
 		}
 	}()
 	end, err := p.Run()
+	if err != nil && errors.Is(err, tea.ErrProgramKilled) && ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	return end, err
+}
+
+// PickOptions are what the picker shows, and where.
+type PickOptions struct {
+	Screen
+	Hosts []api.ReachableHost
+	// Person is shown in the corner.
+	Person string
+}
+
+// Pick shows the host picker and returns the chosen host and login, or ok false when the person
+// left without choosing.
+func Pick(ctx context.Context, o PickOptions) (host, login string, ok bool, err error) {
+	end, err := o.run(ctx, newPickModel(o), nil)
 	if err != nil {
-		if errors.Is(err, tea.ErrProgramKilled) && ctx.Err() != nil {
-			err = ctx.Err()
-		}
 		return "", "", false, err
 	}
 	if chosen := end.(pickModel).chosen; chosen != nil {

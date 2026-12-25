@@ -342,7 +342,7 @@ func (g *Gateway) handle(raw net.Conn) {
 
 	// Until the sign-in is through, stopping the gateway cuts the connection.
 	keep := context.AfterFunc(g.signIns, func() { raw.Close() })
-	s := &session{gateway: g, source: source, raw: raw, ready: make(chan struct{})}
+	s := &session{gateway: g, source: source, raw: raw, ready: make(chan struct{}), guide: newGuide()}
 	client, channels, requests, err := ssh.NewServerConn(conn, g.serverConfig(ctx, s))
 	keep()
 	if err != nil {
@@ -412,7 +412,9 @@ func (g *Gateway) serverConfig(ctx context.Context, s *session) *ssh.ServerConfi
 			}
 			login, host := splitUser(meta.User())
 			s.key, s.person, s.version = key, known[string(key.Marshal())], clip(string(meta.ClientVersion()), 255)
-			problem, err := s.request(ctx, login, host, say)
+			problem, err := s.request(ctx, login, host, func(started startedSession) {
+				say(fmt.Sprintf("\nApprove this connection in your browser:\n\n  %s\n\n  Host   %s\n  Login  %s\n  Code   %s\n\n", started.Approval.URL, started.HostName, started.Login, started.Approval.UserCode))
+			})
 			if api.IsCode(err, "ssh_host_not_found") && login == "" {
 				// Without a host, ssh sends the name of the local user. Whoever comes with a
 				// terminal gets the list of their hosts; everyone else gets this text.
@@ -437,15 +439,15 @@ func (g *Gateway) serverConfig(ctx context.Context, s *session) *ssh.ServerConfi
 	return cfg
 }
 
-// request asks certifly for a session and waits for the approval. It returns what to tell the
+// request asks certifly for a session and waits for the approval, which show asks for. It returns what to tell the
 // person when that did not work.
-func (s *session) request(ctx context.Context, login, host string, say func(string)) (problem string, err error) {
+func (s *session) request(ctx context.Context, login, host string, show func(startedSession)) (problem string, err error) {
 	g := s.gateway
 	started, err := g.api.start(ctx, startInput{PublicKey: keyLine(s.key), Host: host, Login: login, SourceIP: s.source, ClientVersion: s.version})
 	if err != nil {
 		return startError(err), err
 	}
-	s.id, s.host, s.login = started.SessionID, started.HostName, started.Login
+	s.id, s.host, s.login, s.gatewayName = started.SessionID, started.HostName, started.Login, orElse(started.GatewayName, "the gateway")
 	if started.Status == "approved" {
 		return "", nil
 	}
@@ -456,7 +458,7 @@ func (s *session) request(ctx context.Context, login, host string, say func(stri
 		// Still signing in: the time for that must cover the approval too.
 		_ = s.raw.SetDeadline(started.ExpiresAt.Add(30 * time.Second))
 	}
-	say(fmt.Sprintf("\nApprove this connection in your browser:\n\n  %s\n\n  Host   %s\n  Login  %s\n  Code   %s\n\n", started.Approval.URL, started.HostName, started.Login, started.Approval.UserCode))
+	show(started)
 	if err := g.awaitApproval(ctx, started); err != nil {
 		return approvalError(err), err
 	}

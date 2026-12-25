@@ -307,6 +307,7 @@ export function presentStartedSshSession(ctx: Context, session: SshSessionRow) {
   return {
     session_id: session.id,
     status: session.status,
+    gateway_name: session.gateway_name,
     host_name: session.host_name,
     login: session.login,
     approval: pending ? { url: sshSessionApprovalUrl(ctx, session.id), user_code: session.user_code, interval_seconds: SSH_SESSION_POLL_SECONDS } : null,
@@ -324,5 +325,6 @@ export function presentSshSessionTarget(target: SshSessionTarget) {
     port: target.port,
     host_public_keys: target.host_public_keys,
     port_forwarding: target.port_forwarding,
+    can_accept_host_key: target.can_accept_host_key,
   }
 }

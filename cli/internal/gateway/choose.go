@@ -2,9 +2,7 @@ package gateway
 
 import (
 	"context"
-	"errors"
 	"io"
-	"strings"
 	"sync"
 
 	"golang.org/x/crypto/ssh"
@@ -75,60 +73,23 @@ type lease struct {
 
 func (l lease) Read(b []byte) (int, error) { return l.p.read(l.ctx, b) }
 
-// choose shows the list of hosts and connects to the one the person picks. It answers the
-// client's requests itself and returns them for the host to get later.
-func (s *session) choose(ctx context.Context, ch ssh.Channel, requests <-chan *ssh.Request, in *pump) (before []*ssh.Request, ok bool) {
-	leave := func(message string, code uint32) ([]*ssh.Request, bool) {
+// choose shows the list of hosts and returns the one the person picks. It answers the client's
+// requests itself and returns the terminal, for the host to get later.
+func (s *session) choose(ctx context.Context, ch ssh.Channel, requests <-chan *ssh.Request, in *pump) (term *terminal, host, login string, ok bool) {
+	leave := func(message string, code uint32) (*terminal, string, string, bool) {
 		go ssh.DiscardRequests(requests)
 		if message != "" {
 			complain(ch, message)
 		}
 		exitWith(ch, code)
-		return nil, false
+		return nil, "", "", false
 	}
-	var pty *ptyRequest
-	environment := []string{}
-	for shell := false; !shell; {
-		req, open := <-requests
-		if !open {
-			return nil, false
-		}
-		reply := false
-		switch req.Type {
-		case "pty-req":
-			var p ptyRequest
-			if reply = pty == nil && ssh.Unmarshal(req.Payload, &p) == nil; reply {
-				pty = &p
-			}
-		case "env":
-			var v struct{ Name, Value string }
-			// The host decides itself which of these it takes.
-			if ssh.Unmarshal(req.Payload, &v) == nil && len(before) < 100 {
-				reply = true
-				before = append(before, &ssh.Request{Type: "env", Payload: req.Payload})
-				if v.Name == "COLORTERM" || v.Name == "NO_COLOR" {
-					environment = append(environment, v.Name+"="+v.Value)
-				}
-			}
-		case "window-change":
-			var w windowChange
-			if pty != nil && ssh.Unmarshal(req.Payload, &w) == nil {
-				pty.Cols, pty.Rows, pty.Width, pty.Height = w.Cols, w.Rows, w.Width, w.Height
-			}
-		case "shell", "exec", "subsystem":
-			if req.WantReply {
-				_ = req.Reply(true, nil)
-			}
-			if req.Type != "shell" || pty == nil {
-				return leave(s.problem, 255)
-			}
-			before = append(before, &ssh.Request{Type: "shell"})
-			shell = true
-			continue
-		}
-		if req.WantReply {
-			_ = req.Reply(reply, nil)
-		}
+	if term, ok = gather(requests); !ok {
+		return nil, "", "", false
+	}
+	term.use()
+	if term.start.Type != "shell" || term.pty == nil {
+		return leave(s.problem, 255)
 	}
 
 	hosts, err := s.gateway.api.hosts(ctx, s.key, s.source)
@@ -139,44 +100,13 @@ func (s *session) choose(ctx context.Context, ch ssh.Channel, requests <-chan *s
 	// While the person chooses and approves, only size changes and the end of the channel matter.
 	waiting, cancel := context.WithCancel(ctx)
 	defer cancel()
-	resized := make(chan [2]int, 1)
-	settled, watching := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(watching)
-		for {
-			select {
-			case <-settled:
-				return
-			case req, open := <-requests:
-				if !open {
-					cancel()
-					return
-				}
-				var w windowChange
-				if req.Type == "window-change" && ssh.Unmarshal(req.Payload, &w) == nil {
-					pty.Cols, pty.Rows, pty.Width, pty.Height = w.Cols, w.Rows, w.Width, w.Height
-					// Only the newest size counts.
-					select {
-					case <-resized:
-					default:
-					}
-					resized <- [2]int{int(orDefault(w.Cols, 80)), int(orDefault(w.Rows, 24))}
-				}
-				if req.WantReply {
-					_ = req.Reply(false, nil)
-				}
-			}
-		}
-	}()
-	settle := sync.OnceFunc(func() { close(settled); <-watching })
+	screen, settle := term.hold(requests, ch, cancel)
 	defer settle()
 
 	reading, stopReading := context.WithCancel(waiting)
-	host, login, chosen, err := tui.Pick(waiting, tui.PickOptions{
-		Hosts: hosts, Person: s.person.User.Name, Input: lease{reading, in}, Output: ch,
-		Env:   append(environment, "TERM="+pty.Term),
-		Width: int(orDefault(pty.Cols, 80)), Height: int(orDefault(pty.Rows, 24)), Resized: resized,
-	})
+	screen.Input = lease{reading, in}
+	var chosen bool
+	host, login, chosen, err = tui.Pick(waiting, tui.PickOptions{Hosts: hosts, Person: s.person.User.Name, Screen: screen})
 	stopReading()
 	if err != nil {
 		if waiting.Err() == nil {
@@ -184,46 +114,12 @@ func (s *session) choose(ctx context.Context, ch ssh.Channel, requests <-chan *s
 			settle()
 			return leave("The list of hosts could not be shown.", 255)
 		}
-		return nil, false
+		return nil, "", "", false
 	}
 	if !chosen {
 		settle()
 		return leave("", 0)
 	}
 
-	// Ctrl+C gives up waiting for the approval.
-	approving, stopApproving := context.WithCancel(waiting)
-	typed := make(chan struct{})
-	go func() {
-		defer close(typed)
-		buf := make([]byte, 64)
-		for {
-			n, err := in.read(approving, buf)
-			if err != nil {
-				return
-			}
-			if strings.ContainsRune(string(buf[:n]), 3) {
-				stopApproving()
-				return
-			}
-		}
-	}()
-	problem, err := s.request(approving, login, host, func(text string) { _, _ = io.WriteString(ch, strings.ReplaceAll(text, "\n", "\r\n")) })
-	gaveUp := errors.Is(err, context.Canceled)
-	stopApproving()
-	<-typed
-	settle()
-	if gaveUp {
-		if ctx.Err() == nil {
-			s.abandon()
-		}
-		return leave("", 255)
-	}
-	if problem != "" {
-		return leave(problem, 255)
-	}
-	if !s.begin(ctx) {
-		return nil, false
-	}
-	return append([]*ssh.Request{{Type: "pty-req", Payload: ssh.Marshal(*pty)}}, before...), true
+	return term, host, login, true
 }

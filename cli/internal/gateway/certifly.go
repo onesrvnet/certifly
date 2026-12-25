@@ -126,9 +126,11 @@ func (c *certifly) identify(ctx context.Context, key ssh.PublicKey) (*owner, err
 type startedSession struct {
 	SessionID string `json:"session_id"`
 	Status    string `json:"status"`
-	HostName  string `json:"host_name"`
-	Login     string `json:"login"`
-	Approval  *struct {
+	// GatewayName is empty from an older certifly.
+	GatewayName string `json:"gateway_name"`
+	HostName    string `json:"host_name"`
+	Login       string `json:"login"`
+	Approval    *struct {
 		URL             string `json:"url"`
 		UserCode        string `json:"user_code"`
 		IntervalSeconds int    `json:"interval_seconds"`
@@ -178,13 +180,26 @@ type target struct {
 	Port           int      `json:"port"`
 	HostPublicKeys []string `json:"host_public_keys"`
 	PortForwarding bool     `json:"port_forwarding"`
+	// CanAcceptHostKey is set when the person may save a new key for the host.
+	CanAcceptHostKey bool `json:"can_accept_host_key"`
 }
 
-func (c *certifly) sign(ctx context.Context, sessionID string, key ssh.PublicKey) (target, error) {
+// sign gets the certificate of an approved session, or another one when the host was not reached.
+func (c *certifly) sign(ctx context.Context, sessionID string, key ssh.PublicKey, retry bool) (target, error) {
 	var out struct {
 		Data target `json:"data"`
 	}
-	err := c.call(ctx, "ssh_gateway_sessions.sign", map[string]string{"session_id": sessionID, "public_key": keyLine(key)}, &out)
+	err := c.call(ctx, "ssh_gateway_sessions.sign", map[string]any{"session_id": sessionID, "public_key": keyLine(key), "retry": retry}, &out)
+	return out.Data, err
+}
+
+// acceptHostKey saves the key a host showed as its only one, after the person accepted it.
+func (c *certifly) acceptHostKey(ctx context.Context, sessionID string, hostKey, key ssh.PublicKey) (target, error) {
+	var out struct {
+		Data target `json:"data"`
+	}
+	in := map[string]string{"session_id": sessionID, "host_public_key": keyLine(hostKey), "public_key": keyLine(key)}
+	err := c.call(ctx, "ssh_gateway_hosts.update", in, &out)
 	return out.Data, err
 }
 

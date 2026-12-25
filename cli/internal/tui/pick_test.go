@@ -15,7 +15,7 @@ func TestPick(t *testing.T) {
 	for _, h := range [][3]string{{"db1.prod.corp", "prod", "lucas root"}, {"web1.prod.corp", "prod", "lucas root"}, {"web1.staging.corp", "staging", "deploy"}} {
 		hosts = append(hosts, api.ReachableHost{ID: h[0], Name: h[0], Hostnames: []string{h[0]}, HostGroup: api.HostGroupRef{ID: h[1], Slug: h[1], Name: h[1]}, Logins: strings.Fields(h[2])})
 	}
-	var m tea.Model = newPickModel(PickOptions{Hosts: hosts, Person: "Lucas", Width: 90, Height: 14})
+	var m tea.Model = newPickModel(PickOptions{Hosts: hosts, Person: "Lucas", Screen: Screen{Width: 90, Height: 14}})
 	m, _ = m.Update(key("down"))
 	m, _ = m.Update(key("tab"))
 	out := frame(m)

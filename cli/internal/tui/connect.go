@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"os/exec"
 	"strings"
 	"sync"
@@ -13,7 +12,6 @@ import (
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 
 	"github.com/onesrvnet/certifly/cli/internal/app"
 	"github.com/onesrvnet/certifly/cli/internal/connect"
@@ -150,13 +148,9 @@ func (m *connectModel) event(e connect.Event) tea.Cmd {
 		m.opened = session.OpenBrowser(e.URL)
 	case connect.Ready:
 		m.ask = nil
-		took := 450 * time.Millisecond
-		m.ui.moveTo(&m.way, 2, took)
-		if !m.ui.motion {
-			took = 0
-		}
+		// The gateway shows the rest of the way on the same kind of screen.
 		c := m.conn
-		return tea.Tick(took+80*time.Millisecond, func(time.Time) tea.Msg { return openMsg{c} })
+		return func() tea.Msg { return openMsg{c} }
 	}
 	return m.next()
 }
@@ -306,93 +300,17 @@ func (m *connectModel) hints() [][2]string {
 }
 
 func (m *connectModel) View(width, height int) string {
+	u, gateway := m.ui, "Gateway"
+	if m.target.Gateway != nil {
+		gateway = m.target.Gateway.Name
+	}
 	w := min(width-4, 72)
-	lines := []string{m.route(w), m.names(w), "", ""}
+	lines := []string{u.route(w, m.way, m.err != nil), u.names(w, m.way, gateway, app.HostName(m.to.host)), "", ""}
 	lines = append(lines, m.steps(w)...)
 	for i, l := range lines {
 		lines[i] = fit(l, w)
 	}
 	return center(strings.Join(lines, "\n"), width, height)
-}
-
-// stops are the columns of the person, the gateway and the host on the route.
-func stops(w int) [3]int { return [3]int{w / 8, w / 2, w - 1 - w/8} }
-
-func (m *connectModel) route(w int) string {
-	u, t := m.ui, m.ui.theme
-	at := stops(w)
-	way := m.way.at(u.now)
-	reached := float64(at[0])
-	if way <= 1 {
-		reached += way * float64(at[1]-at[0])
-	} else {
-		reached = float64(at[1]) + (way-1)*float64(at[2]-at[1])
-	}
-	// While waiting at a stop, a light runs along the part that is ahead or already done.
-	light := -1.0
-	if u.motion && m.err == nil && !m.way.moving(u.now) {
-		k := math.Mod(u.now.Sub(u.started).Seconds()/1.4, 1)
-		switch {
-		case way < 1:
-			light = float64(at[0]) + k*float64(at[1]-at[0])
-		case way < 2:
-			light = float64(at[1]) + k*float64(at[2]-at[1])
-		}
-	}
-	var b strings.Builder
-	for x := range w {
-		fx := float64(x)
-		stop := -1
-		for i, s := range at {
-			if x == s {
-				stop = i
-			}
-		}
-		k := (fx - float64(at[0])) / float64(at[2]-at[0])
-		done := t.blend(t.Brand, t.Accent, k)
-		switch {
-		case stop >= 0 && fx <= reached+0.5:
-			b.WriteString(lipgloss.NewStyle().Foreground(done).Bold(true).Render("◆"))
-		case stop >= 0:
-			c := t.Muted
-			if m.err != nil {
-				c = t.Border
-			}
-			b.WriteString(lipgloss.NewStyle().Foreground(c).Render("◇"))
-		case x < at[0] || x > at[2]:
-			b.WriteByte(' ')
-		case m.way.moving(u.now) && math.Abs(fx-reached) < 0.5:
-			b.WriteString(t.Strong.Render("●"))
-		case fx < reached:
-			b.WriteString(lipgloss.NewStyle().Foreground(done).Render("━"))
-		case light >= 0 && math.Abs(fx-light) < 3:
-			c := t.blend(t.Brand, t.Border, math.Abs(fx-light)/3)
-			b.WriteString(lipgloss.NewStyle().Foreground(c).Render("┄"))
-		default:
-			b.WriteString(lipgloss.NewStyle().Foreground(t.Border).Render("┄"))
-		}
-	}
-	return b.String()
-}
-
-func (m *connectModel) names(w int) string {
-	t := m.ui.theme
-	gateway := "Gateway"
-	if m.target.Gateway != nil {
-		gateway = m.target.Gateway.Name
-	}
-	at := stops(w)
-	line := ""
-	for i, name := range []string{"You", gateway, app.HostName(m.to.host)} {
-		name = truncate(name, w/3-1)
-		start := min(max(at[i]-ansiWidth(name)/2, ansiWidth(line)+min(i, 1)), w-ansiWidth(name))
-		st := t.Dim
-		if m.way.at(m.ui.now) >= float64(i) {
-			st = t.Strong
-		}
-		line = fit(line, start) + st.Render(name)
-	}
-	return line
 }
 
 func (m *connectModel) steps(w int) []string {
@@ -405,11 +323,7 @@ func (m *connectModel) steps(w int) []string {
 	if m.key.SK {
 		key = "YubiKey " + key
 	}
-	type step struct {
-		text string
-		more []string
-	}
-	list := []step{{text: "Reach " + gateway}, {text: "Sign in with " + key}, {text: "Approve in your browser"}, {text: "Open the shell as " + m.to.login}}
+	list := []step{{text: "Reach " + gateway}, {text: "Sign in with " + key}, {text: "Approve in your browser"}, {text: "Connect to " + app.HostName(m.to.host) + " as " + m.to.login}}
 	switch {
 	case m.ask != nil && m.ask.Touch:
 		list[1].more = []string{u.smallYubiKey(true) + "   " + t.Warn.Render("Touch your YubiKey now")}
@@ -434,28 +348,17 @@ func (m *connectModel) steps(w int) []string {
 		}
 		list[2].more = append(list[2].more, u.button("key:o", "Open again", false)+" "+u.button("key:c", copyLabel, false))
 	}
-	if m.stage == connect.Ready && m.link == "" {
+	switch {
+	case m.stage == connect.Ready && m.link == "":
 		list[2].text = "Already approved"
+	case m.stage == connect.Ready:
+		list[2].text = "Approved"
 	}
-	current := min(int(m.stage), len(list)-1)
-	var out []string
-	for i, s := range list {
-		mark, st := t.Dim.Render("○"), t.Dim
-		switch {
-		case i < current:
-			mark, st = t.OK.Render("✓"), t.Row
-		case i == current && m.err != nil:
-			mark, st = t.Bad.Render("✗"), t.Strong
-			s.more = strings.Split(t.Bad.Width(w-4).Render(m.err.Error()), "\n")
-		case i == current:
-			mark, st = u.spinner(), t.Strong
-		}
-		out = append(out, "  "+mark+" "+st.Render(s.text))
-		for _, line := range s.more {
-			out = append(out, "    "+line)
-		}
+	problem := ""
+	if m.err != nil {
+		problem = m.err.Error()
 	}
-	return out
+	return u.steps(w, list, int(m.stage), problem)
 }
 
 // ending is the line shown after a session.

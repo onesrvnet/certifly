@@ -347,8 +347,81 @@ describe.skipIf(!hasSshKeygen || !hasGo || !existsSync(SSHD))('the ssh gateway p
     // Another host key than the one certifly has.
     await w.admin.rpc('ssh_hosts.update', { id: w.host.id, public_keys: [work.keygen(`other-${worlds}`).pub] })
     const client = await w.ssh(['true'])
-    expect((await client.done).stderr).toContain('shows a different host key')
+    expect((await client.done).stderr).toMatch(/shows a new host key, ED25519 SHA256:\S+\. Ask an operator or admin to accept it\./)
     expect(await w.ended(client.id)).toMatchObject({ end_reason: 'host_key_changed' })
+  })
+
+  it('asks about a new host key in the terminal, and saves it once an operator accepts it', async () => {
+    const w = await world()
+    await w.admin.rpc('users.update', { id: await userId(w.dev), role: 'operator' })
+    const right = w.host.public_keys as string[]
+    const wrong = async () => {
+      const keys = [work.keygen(`wrong-${randomBytes(4).toString('hex')}`).pub.split(' ').slice(0, 2).join(' ')]
+      expect((await w.admin.rpc('ssh_hosts.update', { id: w.host.id, public_keys: keys })).status).toBe(200)
+      return keys
+    }
+    const saved = async () => (await w.admin.rpc('ssh_hosts.get', { id: w.host.id })).body.data.public_keys
+    const pause = () => new Promise((resolve) => setTimeout(resolve, 700))
+
+    // Without a terminal nobody can be asked.
+    let keys = await wrong()
+    expect((await (await w.ssh(['true'])).done).stderr).toContain('Connect with a terminal to accept it.')
+
+    // "No" is selected at first; after it the person can close the screen.
+    const refused = await w.ssh([], { args: ['-tt'] })
+    await until('the question', () => refused.stdout().includes('Accept and save it?'))
+    await pause()
+    refused.child.stdin!.write('\r')
+    await until('the refusal', () => refused.stdout().includes('accepted'))
+    refused.child.stdin!.write('\x03')
+    const { code, stderr } = await refused.done
+    expect(code).toBe(255)
+    expect(stderr).toContain('was not accepted.')
+    expect(await w.ended(refused.id)).toMatchObject({ end_reason: 'host_key_changed' })
+    expect(await saved()).toEqual(keys)
+
+    const accepted = await w.ssh([], { args: ['-tt'] })
+    await until('the question', () => accepted.stdout().includes('Accept and save it?'))
+    await pause()
+    accepted.child.stdin!.write('\t\r')
+    await until('the shell', () => accepted.stderr().includes('this session is recorded'))
+    accepted.child.stdin!.write('echo in-$((40+2)); exit 3\n')
+    const shell = await accepted.done
+    expect(shell.code, shell.stderr).toBe(3)
+    expect(shell.stdout.toString()).toContain('in-42')
+    expect(await saved()).toEqual(right)
+
+    // A key of a kind that certifly did not have for the host is found too.
+    keys = [work.keygen(`rsa-${worlds}`, ['-t', 'rsa', '-b', '3072']).pub]
+    expect((await w.admin.rpc('ssh_hosts.update', { id: w.host.id, public_keys: keys })).status).toBe(200)
+    const other = await w.ssh([], { args: ['-tt'] })
+    await until('the question', () => other.stdout().includes('Accept and save it?'))
+    expect(other.stdout()).toContain('ED25519')
+    other.child.kill()
+    await other.done
+  })
+
+  it('stays when the host cannot be reached and tries again on the same approval', async () => {
+    const w = await world()
+    const { port } = w.host
+    await w.admin.rpc('ssh_hosts.update', { id: w.host.id, port: await freePort() })
+    const client = await w.ssh([], { args: ['-tt'] })
+    await until('the problem', () => client.stdout().includes('reached'))
+    expect(await w.session(client.id)).toMatchObject({ status: 'active' })
+    await w.admin.rpc('ssh_hosts.update', { id: w.host.id, port })
+    client.child.stdin!.write('\r')
+    await until('the shell', () => client.stderr().includes('this session is recorded'))
+    client.child.stdin!.write('exit 3\n')
+    expect((await client.done).code).toBe(3)
+    expect(await w.ended(client.id)).toMatchObject({ end_reason: 'closed' })
+
+    await w.admin.rpc('ssh_hosts.update', { id: w.host.id, port: await freePort() })
+    const second = await w.ssh([], { args: ['-tt'] })
+    await until('the problem', () => second.stdout().includes('reached'))
+    second.child.stdin!.write('\x03')
+    const { code, stderr } = await second.done
+    expect({ code, stderr }).toMatchObject({ code: 255, stderr: expect.stringContaining('cannot be reached.') })
+    expect(await w.ended(second.id)).toMatchObject({ end_reason: 'host_unreachable' })
   })
 
   it('closes a session when an admin ends it or the recording fails', async () => {
@@ -457,8 +530,9 @@ describe.skipIf(!hasSshKeygen || !hasGo || !existsSync(SSHD))('the ssh gateway p
     await until('the list', () => second.stdout().includes('web1.prod.corp'))
     second.child.stdin!.write('\r')
     const link = await until('the link', () => second.stdout().match(/sessions\/([0-9a-f-]+)\/approve/)?.[1])
+    await until('the way to the host', () => second.stdout().includes('Approve in your browser'))
     second.child.stdin!.write('\x03')
-    expect((await second.done).code).toBe(255)
+    expect((await second.done).code).toBe(130)
     expect((await w.dev.rpc('ssh_session_requests.get', { id: link })).status).toBe(404)
     const third = start('ssh', args, { TERM: 'xterm-256color' })
     await until('the list', () => third.stdout().includes('web1.prod.corp'))

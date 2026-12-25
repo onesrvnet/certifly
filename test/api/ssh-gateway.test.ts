@@ -151,6 +151,55 @@ describe.skipIf(!hasSshKeygen)('ssh gateways and their sessions', async () => {
     expect((await admin.rpc('ssh_gateways.delete', { id: gateway.id })).body.error.code).toBe('reauth_required')
   })
 
+  it('saves a new host key only for operators and admins, and only while the session is connecting', async () => {
+    const w = await world()
+    const saved = async () => (await w.admin.rpc('ssh_hosts.get', { id: w.host.id })).body.data.public_keys
+    const line = (pub: string) => pub.split(' ').slice(0, 2).join(' ')
+    const before = await saved()
+    const shown = newKey()
+    const accept = (session_id: string, host_public_key = shown.pub) => w.gw('ssh_gateway_hosts.update', { session_id, host_public_key, public_key: newKey().pub })
+    const open = async () => {
+      const id = (await w.start({ login: 'deploy' })).body.data.session_id as string
+      expect((await accept(id)).body.error.code).toBe('ssh_session_not_waiting')
+      expect((await w.dev.rpc('ssh_session_requests.approve', { id })).status).toBe(200)
+      return { id, target: (await w.sign(id)).body.data }
+    }
+
+    const viewer = await open()
+    expect(viewer.target.can_accept_host_key).toBe(false)
+    expect((await accept(viewer.id)).status).toBe(403)
+    expect(await saved()).toEqual(before)
+
+    await w.admin.rpc('users.update', { id: w.devId, role: 'operator' })
+    const { id, target } = await open()
+    expect(target.can_accept_host_key).toBe(true)
+    expect((await w.dev.rpc('ssh_gateway_hosts.update', { session_id: id, host_public_key: shown.pub, public_key: newKey().pub })).status).toBe(401)
+    const accepted = await accept(id)
+    expect(accepted.body.data).toMatchObject({ login: 'deploy', host_public_keys: [line(shown.pub)] })
+    expect(work.describe(accepted.body.data.certificate).stdout).toContain(`Key ID: "certifly:dev@example.com:${id}"`)
+    expect(await saved()).toEqual([line(shown.pub)])
+    const [event] = await query()`select actor_type, data from events where name = 'ssh_hosts.update' and subject_id = ${w.host.id} order by created_at desc limit 1`
+    expect(event).toMatchObject({ actor_type: 'ssh_gateway', data: { user_id: w.devId, session_id: id, replaced: [expect.stringMatching(/^SHA256:/)] } })
+
+    // Once the gateway got through to the host there is nothing left to accept.
+    await w.gw('ssh_gateway_sessions.update', { session_id: id, client_key_exchange: 'curve25519-sha256', host_key_exchange: 'curve25519-sha256' })
+    expect((await accept(id, newKey().pub)).body.error.code).toBe('ssh_session_not_waiting')
+    expect(await saved()).toEqual([line(shown.pub)])
+  })
+
+  it('signs again for a session that did not reach its host, but not for long', async () => {
+    const w = await world()
+    const id = await w.connect({ login: 'deploy' })
+    const retry = () => w.gw('ssh_gateway_sessions.sign', { session_id: id, public_key: newKey().pub, retry: true })
+    expect((await w.sign(id)).body.error.code).toBe('ssh_session_not_approved')
+    expect((await retry()).body.data).toMatchObject({ login: 'deploy' })
+    await query()`update ssh_sessions set started_at = now() - interval '16 minutes' where id = ${id}`
+    expect((await retry()).body.error.code).toBe('ssh_session_not_approved')
+    await query()`update ssh_sessions set started_at = now() where id = ${id}`
+    await w.dev.rpc('ssh_sessions.end', { id })
+    expect((await retry()).body.error.code).toBe('ssh_session_not_approved')
+  })
+
   it('hands out the script that installs a gateway, without a sign-in', async () => {
     const answer = await fetch(url('/api/pki/ssh/gateway.sh'))
     expect([answer.status, answer.headers.get('content-type')]).toEqual([200, 'text/x-shellscript; charset=utf-8'])

@@ -1,5 +1,5 @@
-import { type Executor, schema } from '@certifly/db'
-import { buildSshCertificate, canonicalIp, generateSshSerial, ipInCidr, parseAuthorizedKey, parseIp } from '@certifly/pki'
+import { type Executor, schema, type Transaction } from '@certifly/db'
+import { buildSshCertificate, canonicalIp, generateSshSerial, ipInCidr, parseAuthorizedKey, parseIp, type SshPublicKey } from '@certifly/pki'
 import { and, asc, count, desc, eq, gt, inArray, isNotNull, isNull, lt, notInArray, or } from 'drizzle-orm'
 import { eventFor, recordEvent, systemEvent, withTransaction } from './audit'
 import { assertStepUp } from './auth/sessions'
@@ -7,7 +7,7 @@ import { userCode } from './cli-auth'
 import type { Context } from './context'
 import { type CursorInput, keyset, paged } from './cursor'
 import { AuthorizationError, ConflictError, NotFoundError, RateLimitError, ValidationError } from './errors'
-import { type Actor, authorize, sshSessionPolicy } from './policies'
+import { type Actor, authorize, sshHostPolicy, sshSessionPolicy } from './policies'
 import { type HostGroupAccess, loginsOnHost, resolveSshAccess } from './ssh-access'
 import { currentSshCa, sshCaSigner } from './ssh-cas'
 import { SSH_SESSION_EXTENSIONS } from './ssh-host-groups'
@@ -23,6 +23,8 @@ type HostRow = typeof schema.sshHosts.$inferSelect
 /** How long a person has to approve a session, and then the gateway to connect. */
 export const SSH_SESSION_APPROVAL_MS = 5 * 60 * 1000
 export const SSH_SESSION_CERTIFICATE_SECONDS = 120
+/** How long after the first try a session may try again to reach its host, on the same approval. */
+const SSH_SESSION_CONNECT_MS = 15 * 60 * 1000
 export const SSH_SESSION_POLL_SECONDS = 2
 export const SSH_SESSION_SYNC_SECONDS = 5
 const MAX_OPEN_REQUESTS = 10
@@ -232,67 +234,146 @@ export interface SshSessionTarget {
   port: number
   host_public_keys: string[]
   port_forwarding: boolean
+  /** Whether the person may accept a new host key when the host shows one. */
+  can_accept_host_key: boolean
+}
+
+/** The person approved the session in their browser, so they act as they would there. */
+const personActor = (owner: SshKeyOwner, ip: string): Actor => ({ id: owner.user.id, role: owner.user.role, kind: 'session', ip, reauth_at: null })
+
+/** The host and rules of a session, checked anew, because access may have been taken away since it was asked for. */
+async function sessionAccess(tx: Transaction, gateway: SshGatewayRow, session: SshSessionRow) {
+  const person_key = await parseAuthorizedKey(session.public_key)
+  const owner = await findSshKeyOwner(tx, person_key)
+  const [host] = session.host_id ? await tx.select().from(schema.sshHosts).where(eq(schema.sshHosts.id, session.host_id)).for('update') : []
+  const { username, access } = owner && owner.user.id === session.user_id ? await resolveSshAccess(tx, owner.user) : { username: '', access: [] }
+  const entry = host && access.find((a) => a.host_group.id === host.host_group_id)
+  if (!owner || !host || !entry || !loginsOnHost(entry, username, host).includes(session.login)) throw new AuthorizationError('You no longer have access to this host', 'ssh_no_access')
+  const group = entry.host_group
+  // An approval was given for a host in this host group, with its rules.
+  if (group.id !== session.host_group_id) throw new AuthorizationError('The host was moved. Connect again.', 'ssh_no_access')
+  const refusal = groupRefusal(group, gateway, owner, session.source_ip)
+  if (refusal) throw refusal
+  return { person_key, owner, host, group }
 }
 
 /**
- * Sign the gateway's key for one approved session, once. Access is checked again here, because
- * it may have been taken away while the person was approving. The certificate only fits this
+ * Sign the gateway's key for a session and say where to connect. The certificate only fits this
  * login, works for two minutes and only from the gateway's addresses. Its key ID names the
  * person and the session, which is what the host writes into its own log.
  */
-export async function signSshSession(ctx: Context, gateway: SshGatewayRow, input: { session_id: string; public_key: string }): Promise<SshSessionTarget> {
+async function openSession(ctx: Context, tx: Transaction, gateway: SshGatewayRow, session: SshSessionRow, access: Awaited<ReturnType<typeof sessionAccess>>, session_key: SshPublicKey): Promise<SshSessionTarget> {
+  const { owner, host, group } = access
+  const now = Date.now()
+  const { ca, key: ca_key } = await currentSshCa(tx)
+  const serial = generateSshSerial()
+  const certificate = await buildSshCertificate({
+    type: 'user',
+    public_key: session_key,
+    ca_key: await parseAuthorizedKey(ca.public_key),
+    signer: sshCaSigner(ctx, ca_key),
+    serial,
+    key_id: `certifly:${owner.user.email}:${session.id}`,
+    principals: [session.login],
+    valid_after: new Date(now - BACKDATE_MS),
+    valid_before: new Date(now + SSH_SESSION_CERTIFICATE_SECONDS * 1000),
+    force_command: group.force_command,
+    source_address: gateway.source_addresses,
+    extensions: group.user_extensions.filter((e) => (SSH_SESSION_EXTENSIONS as readonly string[]).includes(e)),
+  })
+  const recorded = host.record_sessions ?? group.record_sessions
+  const s = schema.sshSessions
+  const [row] = await tx
+    .update(s)
+    .set({ status: 'active', started_at: session.started_at ?? new Date(now), recorded, certificate_serial: serial.toString() })
+    .where(eq(s.id, session.id))
+    .returning()
+  await touchSshKey(tx, access.person_key)
+  await recordEvent(
+    ctx,
+    gatewayEvent(
+      gateway,
+      'ssh_sessions.connect',
+      subjectOf(session.id),
+      {
+        user_id: owner.user.id,
+        host_id: host.id,
+        login: session.login,
+        fingerprint: session.fingerprint,
+        serial: serial.toString(),
+        recorded,
+        ...(session.started_at && { retry: true }),
+        ...(session.approved_by_session_id && { approved_by_session_id: session.approved_by_session_id }),
+      },
+      session.source_ip,
+    ),
+    tx,
+  )
+  return {
+    session: row!,
+    certificate: certificate.line,
+    address: host.address ?? host.hostnames[0]!,
+    port: host.port,
+    host_public_keys: host.public_keys,
+    port_forwarding: group.user_extensions.includes('permit-port-forwarding'),
+    can_accept_host_key: sshHostPolicy.can(personActor(owner, session.source_ip), 'manage', undefined),
+  }
+}
+
+/** Whether the gateway may still be trying to reach the host: it has not said that it got through, and nobody ended the session. */
+const stillConnecting = (session: SshSessionRow) =>
+  session.status === 'active' && !session.end_requested_at && !session.host_key_exchange && session.started_at !== null && session.started_at.getTime() > Date.now() - SSH_SESSION_CONNECT_MS
+
+/**
+ * Get an approved session its certificate. That works once, except when the gateway could not
+ * reach the host and the person tries again (`retry`), which needs no new approval. Access is
+ * checked again here, because it may have been taken away while the person was approving.
+ */
+export async function signSshSession(ctx: Context, gateway: SshGatewayRow, input: { session_id: string; public_key: string; retry?: boolean }): Promise<SshSessionTarget> {
   const session_key = await parseSubmittedKey(input.public_key)
   return withTransaction(ctx, async (tx) => {
     const s = schema.sshSessions
     const [session] = await tx.select().from(s).where(and(eq(s.id, input.session_id), eq(s.gateway_id, gateway.id))).for('update')
     if (!session) throw notFound()
-    if (session.status !== 'approved') throw new ConflictError('The session is not waiting to connect', 'ssh_session_not_approved')
-    if (session.expires_at <= new Date()) throw expired()
+    if (!(input.retry && stillConnecting(session))) {
+      if (session.status !== 'approved') throw new ConflictError('The session is not waiting to connect', 'ssh_session_not_approved')
+      if (session.expires_at <= new Date()) throw expired()
+    }
+    return openSession(ctx, tx, gateway, session, await sessionAccess(tx, gateway, session), session_key)
+  })
+}
 
-    const person_key = await parseAuthorizedKey(session.public_key)
-    const owner = await findSshKeyOwner(tx, person_key)
-    const [host] = session.host_id ? await tx.select().from(schema.sshHosts).where(eq(schema.sshHosts.id, session.host_id)) : []
-    const { username, access } = owner && owner.user.id === session.user_id ? await resolveSshAccess(tx, owner.user) : { username: '', access: [] }
-    const entry = host && access.find((a) => a.host_group.id === host.host_group_id)
-    if (!owner || !host || !entry || !loginsOnHost(entry, username, host).includes(session.login)) throw new AuthorizationError('You no longer have access to this host', 'ssh_no_access')
-    const group = entry.host_group
-    // An approval was given for a host in this host group, with its rules.
-    if (group.id !== session.host_group_id) throw new AuthorizationError('The host was moved. Connect again.', 'ssh_no_access')
-    const refusal = groupRefusal(group, gateway, owner, session.source_ip)
-    if (refusal) throw refusal
+/**
+ * The host showed a key certifly does not know, and the person accepted it in their terminal.
+ * It replaces all keys of the host, so a key from before a reinstallation stops working. Only
+ * people who may change hosts can do this, and only while their session has not reached the host.
+ * Answers with a new certificate, because the first one may have run out while they decided.
+ */
+export async function acceptSshHostKey(ctx: Context, gateway: SshGatewayRow, input: { session_id: string; host_public_key: string; public_key: string }): Promise<SshSessionTarget> {
+  const session_key = await parseSubmittedKey(input.public_key)
+  const host_key = await parseSubmittedKey(input.host_public_key)
+  return withTransaction(ctx, async (tx) => {
+    const s = schema.sshSessions
+    const [session] = await tx.select().from(s).where(and(eq(s.id, input.session_id), eq(s.gateway_id, gateway.id))).for('update')
+    if (!session) throw notFound()
+    if (!stillConnecting(session)) throw new ConflictError('The session is not waiting for a host key', 'ssh_session_not_waiting')
+    const access = await sessionAccess(tx, gateway, session)
+    const { owner, host } = access
+    authorize(sshHostPolicy, personActor(owner, session.source_ip), 'manage', undefined)
 
-    const now = Date.now()
-    const { ca, key: ca_key } = await currentSshCa(tx)
-    const serial = generateSshSerial()
-    const certificate = await buildSshCertificate({
-      type: 'user',
-      public_key: session_key,
-      ca_key: await parseAuthorizedKey(ca.public_key),
-      signer: sshCaSigner(ctx, ca_key),
-      serial,
-      key_id: `certifly:${owner.user.email}:${session.id}`,
-      principals: [session.login],
-      valid_after: new Date(now - BACKDATE_MS),
-      valid_before: new Date(now + SSH_SESSION_CERTIFICATE_SECONDS * 1000),
-      force_command: group.force_command,
-      source_address: gateway.source_addresses,
-      extensions: group.user_extensions.filter((e) => (SSH_SESSION_EXTENSIONS as readonly string[]).includes(e)),
-    })
-    const recorded = host.record_sessions ?? group.record_sessions
-    const [row] = await tx.update(s).set({ status: 'active', started_at: new Date(now), recorded, certificate_serial: serial.toString() }).where(eq(s.id, session.id)).returning()
-    await touchSshKey(tx, person_key)
-    await recordEvent(
-      ctx,
-      gatewayEvent(
-        gateway,
-        'ssh_sessions.connect',
-        subjectOf(session.id),
-        { user_id: owner.user.id, host_id: host.id, login: session.login, fingerprint: session.fingerprint, serial: serial.toString(), recorded, ...(session.approved_by_session_id && { approved_by_session_id: session.approved_by_session_id }) },
-        session.source_ip,
-      ),
-      tx,
-    )
-    return { session: row!, certificate: certificate.line, address: host.address ?? host.hostnames[0]!, port: host.port, host_public_keys: host.public_keys, port_forwarding: group.user_extensions.includes('permit-port-forwarding') }
+    const line = plainKeyLine(host_key)
+    // Someone else may have accepted the same key in the meantime.
+    if (!host.public_keys.includes(line)) {
+      const replaced = await Promise.all(host.public_keys.map(async (k) => (await parseAuthorizedKey(k)).fingerprint))
+      const [updated] = await tx.update(schema.sshHosts).set({ public_keys: [line] }).where(eq(schema.sshHosts.id, host.id)).returning()
+      access.host = updated!
+      await recordEvent(
+        ctx,
+        gatewayEvent(gateway, 'ssh_hosts.update', { type: 'ssh_host', id: host.id }, { fields: ['public_keys'], user_id: owner.user.id, session_id: session.id, fingerprint: host_key.fingerprint, replaced }, session.source_ip),
+        tx,
+      )
+    }
+    return openSession(ctx, tx, gateway, session, access, session_key)
   })
 }
 

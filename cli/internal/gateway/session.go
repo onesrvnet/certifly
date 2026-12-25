@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/onesrvnet/certifly/cli/internal/tui"
 )
 
 // session is one connection of a person to one host. It can carry several shells and commands.
@@ -31,6 +33,7 @@ type session struct {
 	// choosing means that no host was named: the first terminal shows the list.
 	choosing        bool
 	id, host, login string
+	gatewayName     string
 	target          target
 	client          *ssh.ServerConn
 
@@ -38,6 +41,11 @@ type session struct {
 	ready    chan struct{}
 	upstream *ssh.Client
 	problem  string
+	// guide shows the way to the host on the person's terminal.
+	guide *guide
+
+	// tried is set once certifly was asked for a certificate.
+	tried bool
 
 	mu       sync.Mutex
 	channels map[ssh.Channel]struct{}
@@ -181,10 +189,28 @@ func (s *session) begin(ctx context.Context) bool {
 	return true
 }
 
-// connect logs in to the host with a key and a certificate made for this one session.
+// begun reports whether connecting to the host has started.
+func (s *session) begun() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.dialing
+}
+
+// connect logs in to the host, as often as the person wants to try.
 func (s *session) connect(ctx context.Context) {
 	defer close(s.ready)
-	reason, message, err := s.dial(ctx)
+	var reason, message string
+	var err error
+	for {
+		if reason, message, err = s.dial(ctx); err == nil {
+			break
+		}
+		s.gateway.log.Warn("could not connect to the host", "session", s.id, "host", s.host, "reason", reason, "error", err)
+		again, askErr := s.guide.ask(ctx, tui.RouteUpdate{State: tui.RouteFailed, Problem: message})
+		if askErr != nil || !again {
+			break
+		}
+	}
 	if err == nil {
 		s.gateway.log.Info("session started", "session", s.id, "host", s.host, "login", s.login, "source", s.source, "recorded", s.target.Recorded)
 		go s.reportKeyExchanges(ctx)
@@ -197,7 +223,6 @@ func (s *session) connect(ctx context.Context) {
 		return
 	}
 	s.problem = message
-	s.gateway.log.Warn("could not connect to the host", "session", s.id, "host", s.host, "reason", reason, "error", err)
 	s.mu.Lock()
 	if !s.over {
 		s.over, s.reason = true, reason
@@ -227,6 +252,7 @@ func keyExchange(conn ssh.Conn) string {
 	return ""
 }
 
+// dial logs in to the host with a key and a certificate made for this one session.
 func (s *session) dial(ctx context.Context) (reason, message string, err error) {
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -238,48 +264,99 @@ func (s *session) dial(ctx context.Context) (reason, message string, err error) 
 	}
 	call, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	if s.target, err = s.gateway.api.sign(call, s.id, signer.PublicKey()); err != nil {
+	retry := s.tried
+	s.tried = true
+	if s.target, err = s.gateway.api.sign(call, s.id, signer.PublicKey(), retry); err != nil {
 		return "host_login_failed", startError(err), err
 	}
 	s.mu.Lock()
 	s.signed = true
 	s.mu.Unlock()
 
-	unusable := func(err error) (string, string, error) {
+	certSigner, err := certificateSigner(s.target.Certificate, signer)
+	if err != nil {
 		return "host_login_failed", "certifly gave an unexpected answer.", err
 	}
-	parsed, _, _, _, err := ssh.ParseAuthorizedKey([]byte(s.target.Certificate))
+	upstream, shown, reason, message, err := s.reach(ctx, certSigner)
+	if shown != nil {
+		if upstream, reason, message, err = s.reachWithNewKey(ctx, signer, shown); err != nil {
+			return reason, message, err
+		}
+	}
 	if err != nil {
-		return unusable(err)
+		return reason, message, err
+	}
+	s.upstream = upstream
+	return "", "", nil
+}
+
+// reachWithNewKey asks the person about the key the host showed, saves it and connects again.
+func (s *session) reachWithNewKey(ctx context.Context, signer ssh.Signer, shown ssh.PublicKey) (upstream *ssh.Client, reason, message string, err error) {
+	fail := func(message string, err error) (*ssh.Client, string, string, error) {
+		return nil, "host_key_changed", message, err
+	}
+	about := "The host " + s.host + " shows a new host key, " + describeKey(shown) + ". "
+	if !s.target.CanAcceptHostKey {
+		return fail(about+"Ask an operator or admin to accept it.", errors.New("unknown host key "+ssh.FingerprintSHA256(shown)))
+	}
+	accepted, err := s.guide.ask(ctx, tui.RouteUpdate{State: tui.RouteHostKey, Key: describeKey(shown)})
+	if errors.Is(err, errNoTerminal) {
+		return fail(about+"Connect with a terminal to accept it.", err)
+	}
+	if !accepted {
+		return fail("The new host key of "+s.host+" was not accepted.", errors.Join(errors.New("host key not accepted"), err))
+	}
+	call, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	next, err := s.gateway.api.acceptHostKey(call, s.id, shown, signer.PublicKey())
+	if err != nil {
+		return fail(startError(err), err)
+	}
+	s.gateway.log.Info("a new host key was accepted", "session", s.id, "host", s.host, "fingerprint", ssh.FingerprintSHA256(shown))
+	s.target = next
+	certSigner, err := certificateSigner(next.Certificate, signer)
+	if err != nil {
+		return nil, "host_login_failed", "certifly gave an unexpected answer.", err
+	}
+	upstream, again, reason, message, err := s.reach(ctx, certSigner)
+	if again != nil {
+		return fail("The host "+s.host+" shows yet another host key, "+describeKey(again)+".", err)
+	}
+	return upstream, reason, message, err
+}
+
+func certificateSigner(line string, signer ssh.Signer) (ssh.Signer, error) {
+	parsed, _, _, _, err := ssh.ParseAuthorizedKey([]byte(line))
+	if err != nil {
+		return nil, err
 	}
 	cert, ok := parsed.(*ssh.Certificate)
 	if !ok {
-		return unusable(errors.New("not a certificate"))
+		return nil, errors.New("not a certificate")
 	}
-	certSigner, err := ssh.NewCertSigner(cert, signer)
-	if err != nil {
-		return unusable(err)
-	}
+	return ssh.NewCertSigner(cert, signer)
+}
+
+// reach connects to the host. shown is the host's key when certifly does not know it.
+func (s *session) reach(ctx context.Context, signer ssh.Signer) (upstream *ssh.Client, shown ssh.PublicKey, reason, message string, err error) {
 	pins, algorithms, err := hostKeyPins(s.target.HostPublicKeys)
 	if err != nil {
-		return "host_key_changed", "certifly knows no host key for this host.", err
+		return nil, nil, "host_key_changed", "certifly knows no host key for this host.", err
 	}
-
 	address := net.JoinHostPort(s.target.Address, strconv.Itoa(s.target.Port))
 	raw, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", address)
 	if err != nil {
-		return "host_unreachable", "The host " + s.host + " cannot be reached.", err
+		return nil, nil, "host_unreachable", "The host " + s.host + " cannot be reached.", err
 	}
 	_ = raw.SetDeadline(time.Now().Add(30 * time.Second))
-	changed := false
 	conn, channels, requests, err := ssh.NewClientConn(raw, address, &ssh.ClientConfig{
 		User:              s.target.Login,
-		Auth:              []ssh.AuthMethod{ssh.PublicKeys(certSigner)},
+		Auth:              []ssh.AuthMethod{ssh.PublicKeys(signer)},
 		ClientVersion:     "SSH-2.0-certifly",
 		HostKeyAlgorithms: algorithms,
 		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
 			if !slices.Contains(pins, string(key.Marshal())) {
-				changed = true
+				shown = key
 				return errors.New("unknown host key " + ssh.FingerprintSHA256(key))
 			}
 			return nil
@@ -288,17 +365,19 @@ func (s *session) dial(ctx context.Context) (reason, message string, err error) 
 	if err != nil {
 		raw.Close()
 		var mismatch *ssh.AlgorithmNegotiationError
-		switch {
-		case changed, errors.As(err, &mismatch) && mismatch.What == "host key":
-			return "host_key_changed", "The host " + s.host + " shows a different host key than the one certifly knows. Tell an administrator before you connect.", err
-		case errors.As(err, new(net.Error)):
-			return "host_unreachable", "The host " + s.host + " does not answer.", err
+		if errors.As(err, &mismatch) && mismatch.What == "host key" {
+			shown = shownKey(ctx, address)
 		}
-		return "host_login_failed", "The host " + s.host + " did not accept the login " + s.target.Login + ".", err
+		switch {
+		case shown != nil, mismatch != nil && mismatch.What == "host key":
+			return nil, shown, "host_key_changed", "The host " + s.host + " shows a different host key than the one certifly knows. Tell an administrator before you connect.", err
+		case errors.As(err, new(net.Error)):
+			return nil, nil, "host_unreachable", "The host " + s.host + " does not answer.", err
+		}
+		return nil, nil, "host_login_failed", "The host " + s.host + " did not accept the login " + s.target.Login + ".", err
 	}
 	_ = raw.SetDeadline(time.Time{})
-	s.upstream = ssh.NewClient(conn, channels, requests)
-	return "", "", nil
+	return ssh.NewClient(conn, channels, requests), nil, "", "", nil
 }
 
 // hostKeyPins returns the accepted host keys and the algorithms to ask the host for, so that a
@@ -366,6 +445,62 @@ type ptyRequest struct {
 
 type windowChange struct{ Cols, Rows, Width, Height uint32 }
 
+// prepare takes a channel up to the point where the host is reached or could not be. On the first
+// terminal that is where the person picks a host, if they named none, and sees how it goes. What
+// they type goes through in, when it is not nil. ok is false when the channel is done with.
+func (s *session) prepare(ctx context.Context, ch ssh.Channel, requests <-chan *ssh.Request) (term *terminal, in *pump, ok bool) {
+	s.mu.Lock()
+	picks := s.choosing && !s.picking
+	s.picking = s.picking || picks
+	s.mu.Unlock()
+	if !picks {
+		if term, ok = gather(requests); !ok {
+			return nil, nil, false
+		}
+		// Where the person picks the host, the terminal they do it on has the guide.
+		if s.choosing || !s.guide.take(term.interactive()) || !term.interactive() {
+			return term, nil, true
+		}
+		in = newPump(ch)
+		return term, in, s.attend(ctx, ch, requests, in, term, tui.RouteUpdate{State: tui.RouteConnecting, Gateway: s.gatewayName, Host: s.host, Login: s.login}, func() {})
+	}
+
+	in = newPump(ch)
+	again := func() {
+		// Another terminal on the same connection may try again.
+		s.mu.Lock()
+		s.picking = false
+		s.mu.Unlock()
+	}
+	term, host, login, ok := s.choose(ctx, ch, requests, in)
+	if !ok {
+		again()
+		return nil, in, false
+	}
+	s.guide.take(true)
+	approving, stop := context.WithCancel(ctx)
+	approved := make(chan struct{})
+	go func() {
+		defer close(approved)
+		s.approve(approving, ctx, login, host)
+	}()
+	withdraw := sync.OnceFunc(func() {
+		stop()
+		<-approved
+		if !s.begun() && ctx.Err() == nil {
+			s.abandon()
+			s.id, s.guide = "", newGuide()
+			again()
+		}
+	})
+	ok = s.attend(ctx, ch, requests, in, term, tui.RouteUpdate{State: tui.RouteApproving, Gateway: "the gateway", Host: host, Login: login}, withdraw)
+	if !ok {
+		withdraw()
+	}
+	stop()
+	return term, in, ok
+}
+
 // serve carries one shell or command.
 func (s *session) serve(ctx context.Context, incoming ssh.NewChannel) {
 	ch, requests, err := incoming.Accept()
@@ -377,29 +512,28 @@ func (s *session) serve(ctx context.Context, incoming ssh.NewChannel) {
 	defer s.untrack(ch)
 	var stdin io.Reader = ch
 	var before []*ssh.Request
-	if s.choosing {
-		s.mu.Lock()
-		first := !s.picking
-		s.picking = true
-		s.mu.Unlock()
-		if first {
-			in := newPump(ch)
+	select {
+	case <-s.ready:
+	default:
+		term, in, ok := s.prepare(ctx, ch, requests)
+		if in != nil {
 			defer in.stop()
 			stdin = in
-			var ok bool
-			if before, ok = s.choose(ctx, ch, requests, in); !ok {
-				// Another terminal on the same connection may try again.
-				s.mu.Lock()
-				s.picking = false
-				s.mu.Unlock()
-				return
-			}
 		}
+		if !ok {
+			return
+		}
+		before = term.replay()
 	}
 	select {
 	case <-s.ready:
 	case <-ctx.Done():
 		return
+	}
+	if s.upstream == nil && len(before) > 0 {
+		if start := before[len(before)-1]; start.WantReply {
+			_ = start.Reply(true, nil)
+		}
 	}
 	if s.upstream == nil {
 		go ssh.DiscardRequests(requests)
