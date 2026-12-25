@@ -43,6 +43,8 @@ export async function createSshRecording(ctx: Context, gateway: SshGatewayRow, i
   if (!session) throw new NotFoundError('Session not found')
   if (session.status !== 'active' || !session.recorded) throw new ConflictError('This session is not being recorded', 'ssh_session_not_recorded')
   const id = crypto.randomUUID()
+  // Tried before anything runs on the host: a full or read-only disk must refuse the session, not cut it off later.
+  await ctx.recordings.write(id, 0, new Uint8Array())
   const key = await ctx.data_vault.createKey(recordingBinding(id))
   const [row] = await ctx.db.insert(schema.sshRecordings).values({ id, session_id, kind, ...key }).returning()
   return row!

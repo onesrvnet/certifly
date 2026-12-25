@@ -588,6 +588,10 @@ func (s *session) serve(ctx context.Context, incoming ssh.NewChannel) {
 		case "pty-req":
 			var p ptyRequest
 			if !started && ssh.Unmarshal(req.Payload, &p) == nil {
+				if known := knownTerm(p.Term); known != p.Term {
+					p.Term = known
+					req.Payload = ssh.Marshal(p)
+				}
 				if ok = forward(up, req); ok {
 					pty = &p
 				}

@@ -509,7 +509,8 @@ describe.skipIf(!hasSshKeygen || !hasGo || !existsSync(SSHD))('the ssh gateway p
     const w = await world()
     await w.admin.rpc('ssh_hosts.create', { host_group_id: w.hostGroup.id, hostnames: ['aaa.prod.corp'], public_keys: [work.keygen(`aaa-${worlds}`).pub] })
     const args = ['-F', 'none', '-i', work.keyPath(`key-${worlds - 1}`), '-p', await w.gateway.port(), '-tt', '-o', 'IdentitiesOnly=yes', '-o', 'IdentityAgent=none', '-o', 'StrictHostKeyChecking=no', '-o', `UserKnownHostsFile=${join(work.dir, 'known-picker')}`, 'somebody@127.0.0.1']
-    const client = start('ssh', args, { TERM: 'xterm-256color' })
+    // Hosts do not know this one, so the gateway names one they do.
+    const client = start('ssh', args, { TERM: 'xterm-ghostty' })
     await until('the list', () => client.stdout().includes('web1.prod.corp') && client.stdout().includes('aaa.prod.corp'))
     // The second host in the list.
     client.child.stdin!.write('j')

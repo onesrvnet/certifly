@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { setup, url } from '@nuxt/test-utils/e2e'
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -456,6 +456,23 @@ describe.skipIf(!hasSshKeygen)('ssh gateways and their sessions', async () => {
       const append = (index: number, text: string, last?: boolean) => w.gw('ssh_gateway_recordings.append', { recording_id: id, index, data: b64(text), last })
       return { ...w, session_id, id, append }
     }
+
+    it('refuses to start a recording it cannot store', async () => {
+      const w = await world()
+      const session_id = await w.connect()
+      const dir = process.env.RECORDINGS_DIR!
+      const mode = statSync(dir).mode & 0o777
+      // Emptied first: a subdirectory left by another recording would still take the file.
+      rmSync(dir, { recursive: true, force: true })
+      mkdirSync(dir, { mode: 0o500 })
+      try {
+        expect((await w.gw('ssh_gateway_recordings.create', { session_id, kind: 'shell' })).status).toBe(500)
+        expect(await query()`select id from ssh_recordings`).toEqual([])
+      } finally {
+        chmodSync(dir, mode)
+      }
+      expect((await w.gw('ssh_gateway_recordings.create', { session_id, kind: 'shell' })).status).toBe(200)
+    })
 
     it('stores what the gateway sends, encrypted, and plays it back to admins only', async () => {
       const w = await recorded()

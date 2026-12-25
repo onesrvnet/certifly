@@ -124,3 +124,14 @@ func (t *terminal) replay() []*ssh.Request {
 	}
 	return append(append(out, t.env...), t.start)
 }
+
+// knownTerm replaces the names of newer terminals. Most hosts have no terminfo entry for them, and
+// programs like clear and top then stop with "unknown terminal type". These terminals all
+// understand what xterm-256color does.
+func knownTerm(term string) string {
+	switch term {
+	case "xterm-ghostty", "ghostty", "xterm-kitty", "wezterm", "alacritty", "alacritty-direct", "foot", "foot-extra", "contour", "rio":
+		return "xterm-256color"
+	}
+	return term
+}

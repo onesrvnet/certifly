@@ -270,6 +270,10 @@ holds names, sizes and destinations, not contents. Commands without a terminal a
 Recordings of SSH sessions are encrypted files in `/data/recordings` (`RECORDINGS_DIR`), which
 `compose.yml` puts on a volume. Back it up along with the database.
 
+certifly runs as user 1000 and has to be able to write there. With a directory of the host mounted at `/data`,
+run `chown -R 1000:1000 <directory>` on the host first. Otherwise recorded sessions are refused with "The
+session could not be recorded", and certifly logs `EACCES`.
+
 ## Configuration
 
 Everything is configured through environment variables. [.env.sample](.env.sample) explains each
